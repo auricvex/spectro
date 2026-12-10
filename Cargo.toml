@@ -79,6 +79,16 @@ opentelemetry-semantic-conventions = { version = "=0.33.1" }
 # MS5 (M19): Criterion benchmarks. 0.7.0 is the latest version whose MSRV
 # (1.80) fits spectro 1.85 floor; 0.8.x requires 1.86. Dev-only.
 criterion = { version = "=0.7.0" }
+# v1.1 (S5): tower/axum HTTP middleware. `tower` 0.5 (MIT, MSRV 1.64)
+# supplies the Layer/Service traits with no default features; `http` 1
+# (MIT OR Apache-2.0, MSRV 1.57) supplies the request/response types;
+# `axum` 0.8 (MIT, MSRV 1.80) is used only for `MatchedPath` — the route
+# template — with default features off, so no hyper/tokio is pulled in
+# by the library itself. All optional, enabled by the `tower` feature
+# in `crates/spectro/Cargo.toml`.
+tower = { version = "0.5", default-features = false }
+http = "1"
+axum = { version = "0.8", default-features = false, features = ["matched-path"] }
 
 # v1.1 (S1): TOML parsing for the config file loader
 # (`ConfigBuilder::from_file`). 0.9.8 is the latest 0.9 release; its MSRV

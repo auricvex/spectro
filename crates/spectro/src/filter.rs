@@ -22,8 +22,9 @@ pub(crate) fn filter_string(config: &Config) -> String {
     // "Observability initialized" startup line has target `spectro`) and
     // the SDK's internal logs (including the
     // `BatchSpanProcessor.SpansDropped` / `BatchLogProcessor.LogsDropped`
-    // shutdown events that the MS5 log-only drop-count surfacing depends
-    // on). Option A, docs/allow-crate-option.md: without these,
+    // shutdown events that the diagnostics layer captures for
+    // `Guard::stats`, and that stay visible in console output).
+    // Option A, docs/allow-crate-option.md: without these,
     // per-layer filtering would silence spectro's own output.
     for crate_name in ["spectro", "opentelemetry_sdk"] {
         directives.push(format!("{crate_name}={level}"));

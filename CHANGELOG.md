@@ -27,8 +27,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   range, keep 100% of errors, keep slow spans. Experimental and clearly
   non-spec; error detection is via error attributes / 5xx status, since
   span status is set after sampling decides.
+- tower/axum HTTP middleware (#24): new `tower` feature with
+  `TelemetryLayer` (server) and `ClientTelemetryLayer` (client) —
+  automatic request spans via the existing semconv helpers,
+  `http.server.request.duration`, an active-requests gauge, and trace ID
+  propagation in logs. Route labels use the matched route template, never
+  concrete URLs.
+- SDK self-diagnostics (#25): `Guard::stats()` reports dropped spans/logs
+  (captured from the SDK's own drop events — the SDK exposes no counter,
+  so exported counts are not reported), export errors, and an `on_error`
+  callback set via `ConfigBuilder::on_error`. The startup line now carries
+  per-signal state. Counts are `None` (unknown) before shutdown, never
+  invented.
 
 ### Fixed
+
+- Exemplar policy documented: the SDK 0.33.1 exposes no exemplar filter
+  API, so exemplars stay empty; when the SDK gains a filter, spectro will
+  default it to trace-based with only `trace_id`/`span_id` labels.
+- The six currently unhonourable `OTEL_*` variables
+  (`OTEL_BSP_EXPORT_TIMEOUT`, `OTEL_BSP_MAX_CONCURRENT_EXPORTS`,
+  `OTEL_BLRP_EXPORT_TIMEOUT`, `OTEL_METRIC_EXPORT_TIMEOUT`,
+  `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT`,
+  `OTEL_METRICS_EXEMPLAR_FILTER`) are documented with the verified reason
+  each cannot be honoured on SDK 0.33.1; no code pretends to honour them.
+- OTLP-only export is now covered by a test proving that enabling the
+  `prometheus` feature alone starts no listener.
+
 ## [0.1.0] - 2026-12-06
 
 First public release. Note: the crate was named `iris` during development and renamed to `spectro` before its first publish, because crates.io reserves the `iris` name. spectro is the successor to otel-rs: one call sets up

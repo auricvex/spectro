@@ -53,7 +53,10 @@
 //! telemetry is not being exported. Nothing is ever sent to the spec's
 //! `localhost:4318` default silently. An endpoint set on one signal's
 //! exporter enables export for that signal alone; signals without an
-//! endpoint (global or per-signal) stay console-only.
+//! endpoint (global or per-signal) stay console-only. Enabling the
+//! `prometheus` feature alone starts no listener: one starts only when
+//! metrics use the Prometheus exporter and the listener is enabled, so
+//! OTLP-only export never binds a port.
 //!
 //! # Configuration
 //!
@@ -90,22 +93,30 @@
 //! * **Validated but not applied** (a bad value still fails init with
 //!   a typed error naming the variable; a good value is accepted and
 //!   then has no effect): `OTEL_BSP_EXPORT_TIMEOUT` and
-//!   `OTEL_BSP_MAX_CONCURRENT_EXPORTS`. The SDK gates their setters
-//!   behind its experimental async-runtime batch processor, and the
-//!   thread-based processor spectro uses ignores both fields. The matching
+//!   `OTEL_BSP_MAX_CONCURRENT_EXPORTS`. The SDK gates both setters
+//!   behind the experimental
+//!   `experimental_trace_batch_span_processor_with_async_runtime` feature,
+//!   and the thread-based processor spectro uses ignores both fields. The
+//!   matching
 //!   builder methods (`TracingConfigBuilder::batch_export_timeout`,
 //!   `batch_max_concurrent_exports`) accept a value the same way and
 //!   likewise have no effect yet.
 //! * **Not read at all** (setting them, to any value, has no effect
 //!   and produces no error): `OTEL_BLRP_EXPORT_TIMEOUT` (the log batch
-//!   timeout setter is cfg-gated behind an experimental
-//!   async-log-processor feature), `OTEL_METRIC_EXPORT_TIMEOUT` (the
-//!   periodic reader has no timeout setter),
+//!   timeout field itself only exists behind the experimental
+//!   `experimental_logs_batch_log_processor_with_async_runtime` feature),
+//!   `OTEL_METRIC_EXPORT_TIMEOUT` (the periodic reader has no timeout
+//!   setter — its docs say the exporter enforces timeouts),
 //!   `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` (no such field in SDK
-//!   `SpanLimits`), and `OTEL_METRICS_EXEMPLAR_FILTER` (no
-//!   exemplar-filter API in the SDK — all metric aggregators in SDK
-//!   0.33 hardcode empty exemplars, so no exemplar is ever exported,
-//!   whatever the filter setting). There is no builder field for any
+//!   `SpanLimits`; spectro does not truncate values itself, because the
+//!   SDK enforces the other span limits at record time inside `Span` and
+//!   an export-time rewrite would be a second limit layer the SDK cannot
+//!   see), and `OTEL_METRICS_EXEMPLAR_FILTER` (no exemplar-filter API in
+//!   the SDK — all metric aggregators in SDK 0.33 hardcode empty
+//!   exemplars, so no exemplar is ever exported, whatever the filter
+//!   setting). When the SDK gains a filter, spectro will default it to
+//!   trace-based, keeping only the `trace_id`/`span_id` labels and a
+//!   label budget of 128 code points. There is no builder field for any
 //!   of them either: claiming a setting without wiring it would be
 //!   dead config.
 //!
@@ -115,10 +126,16 @@
 //! 60 s. A full batch queue drops the record and never backpressures
 //! the request path, and export never does I/O on it. The SDK counts
 //! those drops internally but exposes no count to read — the total
-//! appears only in the SDK's own shutdown log events — so
-//! [`Guard::shutdown`] cannot report dropped spans or logs yet
-//! (diagnostics for that arrive in v1.1, S6); do not expect a drop
-//! count from `shutdown()`'s error.
+//! appears only in the SDK's own shutdown log events — so spectro
+//! captures those events itself: [`Guard::stats`] reports the dropped
+//! spans/logs after shutdown (and `0` for metrics, whose periodic
+//! reader has no queue and drops nothing), plus failed export
+//! attempts per signal, and
+//! [`ConfigBuilder::on_error`](crate::config::ConfigBuilder::on_error)
+//! registers a callback invoked when an export or shutdown fails
+//! (see the [`diagnostics`] module for the exact
+//! sources and limits — in particular, there is no exported count:
+//! the SDK exposes no counter for successful exports).
 //!
 //! Resources are detected best-effort at init (env, host, OS, process,
 //! container, Kubernetes) and never fail init; `service.name` is
@@ -134,8 +151,13 @@
 //! adds [`Guard::shutdown_async`]; `prometheus` adds the Prometheus
 //! scrape endpoint (a mountable handler plus a standalone `:9464`
 //! listener). `test` adds the `TestTelemetry` harness for asserting on emitted
-//! spans, logs, and metrics in downstream tests. `--no-default-features`
-//! still builds.
+//! spans, logs, and metrics in downstream tests. `tower` adds the
+//! tower/axum HTTP server + client middleware (implies `traces` and
+//! `metrics`). `--no-default-features` still builds. Redaction has no
+//! feature flag: the [`Redactor`] trait shipped ungated in v1.0, and
+//! the built-ins ship the same way in v1.1 (gating the module now
+//! would break the v1.0 import path) — there is no new dependency and
+//! no cost when it is not used.
 //!
 //! # Migrating from otel-rs
 //!
@@ -150,6 +172,9 @@
 //! `lib.rs` is a facade: docs plus re-exports. The real code lives in one
 //! module per concern (`config`, `env`, `transport`, `tracing`, `metrics`,
 //! `logs`, `span`, `filter`, `macros`, `redaction`, `guard`, `init`,
+//! `diagnostics`, `propagate`, `console`, `file_appender`, `prometheus`,
+//! `semconv`, `test`, `tower`), and a crate is only split out when a
+//! trigger fires (see `AGENTS.md` §9).
 //!
 //! # Redaction
 //!
@@ -170,6 +195,7 @@
 
 pub mod config;
 pub(crate) mod console;
+pub mod diagnostics;
 pub(crate) mod env;
 pub mod error;
 pub mod file_appender;
@@ -193,6 +219,8 @@ pub mod semconv;
 pub mod span;
 #[cfg(feature = "test")]
 pub mod test;
+#[cfg(feature = "tower")]
+pub mod tower;
 #[cfg(feature = "traces")]
 pub(crate) mod tracing;
 #[cfg(all(
@@ -211,6 +239,7 @@ pub use config::{
     Propagator, Protocol, RetryPolicy, Rotation, Rule, Sampling, SamplingRules, TlsConfig,
     TokenCallback, TracingConfig, TracingConfigBuilder, View, resolve_format,
 };
+pub use diagnostics::{DiagnosticError, Signal, Stats};
 pub use error::{Error, Result};
 pub use file_appender::FileAppender;
 pub use filter::FilterBuilder;
@@ -239,3 +268,8 @@ pub use semconv::{HttpServerExchange, http_server_span};
 pub use span::{InstrumentedResult, SpanExt, TimingContext, record_error};
 #[cfg(feature = "test")]
 pub use test::TestTelemetry;
+#[cfg(feature = "tower")]
+pub use tower::{
+    ClientTelemetryLayer, ClientTelemetryService, TelemetryLayer, TelemetryService,
+    inject_trace_headers,
+};

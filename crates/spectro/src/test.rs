@@ -79,6 +79,7 @@ use tracing_subscriber::{Layer, Registry};
 
 #[cfg(feature = "metrics")]
 use crate::config::MetricsConfig;
+use crate::diagnostics::DiagnosticsState;
 use crate::error::{Error, Result};
 use crate::guard::Guard;
 #[cfg(feature = "metrics")]
@@ -328,6 +329,11 @@ impl TestTelemetry {
                 trace_shutdown_timeout: Duration::from_secs(5),
                 log_shutdown_timeout: Duration::from_secs(5),
                 service_name: builder.service_name,
+                // The harness has no error callback; its metrics
+                // pipeline exists exactly when the `metrics` feature
+                // is on, so `Guard::stats` reports `Some(0)` for
+                // metrics drops there and `None` without it.
+                diagnostics: Arc::new(DiagnosticsState::new(None, cfg!(feature = "metrics"))),
             },
             #[cfg(feature = "traces")]
             spans,

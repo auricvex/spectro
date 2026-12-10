@@ -19,6 +19,7 @@ mod providers;
 mod resource;
 mod validate;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(test)]
@@ -47,6 +48,7 @@ use self::validate::{check_signal_features, validate_sampling};
 #[cfg(any(feature = "traces", feature = "logs", feature = "metrics"))]
 use crate::config::ExporterKind;
 use crate::config::{Config, ConfigBuilder, Exporter};
+use crate::diagnostics::{DiagnosticsLayer, DiagnosticsState};
 use crate::error::{Error, Result};
 use crate::guard::Guard;
 
@@ -178,6 +180,23 @@ pub fn init_with_config(config: Config) -> Result<Guard> {
     #[cfg(all(feature = "metrics", feature = "prometheus"))]
     let prometheus_listener = start_prometheus_listener(&config, metrics.as_ref())?;
 
+    // S6: the diagnostics layer captures the SDK's own drop and error
+    // events (see `crate::diagnostics`). It is installed as a plain
+    // layer, not wrapped in `.with_filter(...)`: the SDK emits its
+    // drop warnings reentrantly from inside the log bridge's
+    // `on_event`, and a filtered layer that disabled the outer event
+    // would trip tracing-subscriber's filter bookkeeping when that
+    // nested event dispatches. The layer checks the target itself in
+    // `on_event`, so user spans and logs never reach its counters.
+    // The state is shared with the guard, which snapshots it as
+    // [`Stats`](crate::diagnostics::Stats).
+    #[cfg(feature = "metrics")]
+    let has_metrics = metrics.is_some();
+    #[cfg(not(feature = "metrics"))]
+    let has_metrics = false;
+    let diagnostics = Arc::new(DiagnosticsState::new(config.on_error.clone(), has_metrics));
+    layers.push(Box::new(DiagnosticsLayer::new(Arc::clone(&diagnostics))));
+
     tracing_subscriber::registry()
         .with(layers)
         .try_init()
@@ -210,16 +229,61 @@ pub fn init_with_config(config: Config) -> Result<Guard> {
         trace_shutdown_timeout,
         log_shutdown_timeout,
         service_name: config.service_name,
+        diagnostics,
     })
 }
 
 /// Log the one line that says whether telemetry is being exported.
+///
+/// The line appears exactly once per initialization, with one field
+/// per signal — `exporting`, `console`, `prometheus` (metrics only),
+/// or `off` — and whether an error callback is registered
+/// (`on_error`, `set` or `unset`), so an operator can confirm at
+/// startup what is flowing where and whether failures will be
+/// reported through the callback.
 fn log_initialized(config: &Config, exporting: bool) {
+    #[cfg(any(feature = "traces", feature = "logs", feature = "metrics"))]
+    let (traces, logs, metrics) = (
+        signal_state(
+            config
+                .tracing
+                .as_ref()
+                .map(|tracing| tracing.exporter_kind.unwrap_or(ExporterKind::Otlp)),
+            signal_exports(
+                config.tracing.as_ref().and_then(|tracing| tracing.exporter.as_ref()),
+                config.exporter.as_ref(),
+            ),
+        ),
+        signal_state(
+            config.logs.as_ref().map(|logs| logs.exporter_kind.unwrap_or(ExporterKind::Otlp)),
+            signal_exports(
+                config.logs.as_ref().and_then(|logs| logs.exporter.as_ref()),
+                config.exporter.as_ref(),
+            ),
+        ),
+        signal_state(
+            config
+                .metrics
+                .as_ref()
+                .map(|metrics| metrics.exporter_kind.unwrap_or(ExporterKind::Otlp)),
+            signal_exports(
+                config.metrics.as_ref().and_then(|metrics| metrics.exporter.as_ref()),
+                config.exporter.as_ref(),
+            ),
+        ),
+    );
+    #[cfg(not(any(feature = "traces", feature = "logs", feature = "metrics")))]
+    let (traces, logs, metrics) = ("off", "off", "off");
+    let on_error = if config.on_error.is_some() { "set" } else { "unset" };
     if exporting {
         tracing::info!(
             service.name = %config.service_name,
             service.version = %config.service_version,
             environment = %config.environment,
+            traces = traces,
+            logs = logs,
+            metrics = metrics,
+            on_error = on_error,
             "Observability initialized",
         );
     } else {
@@ -227,8 +291,25 @@ fn log_initialized(config: &Config, exporting: bool) {
             service.name = %config.service_name,
             service.version = %config.service_version,
             environment = %config.environment,
+            traces = traces,
+            logs = logs,
+            metrics = metrics,
+            on_error = on_error,
             "Observability initialized (console only — no OTLP endpoint configured, telemetry is not being exported)",
         );
+    }
+}
+
+/// One signal's state for the startup line: exporting via OTLP, the
+/// console or Prometheus kind, or off (disabled, or OTLP with no
+/// endpoint, so no provider exists for the signal).
+#[cfg(any(feature = "traces", feature = "logs", feature = "metrics"))]
+fn signal_state(kind: Option<ExporterKind>, exporting: bool) -> &'static str {
+    match kind {
+        Some(ExporterKind::Otlp) if exporting => "exporting",
+        Some(ExporterKind::Console) => "console",
+        Some(ExporterKind::Prometheus) => "prometheus",
+        _ => "off",
     }
 }
 

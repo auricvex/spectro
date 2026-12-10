@@ -35,12 +35,17 @@
 //! are kept.
 //!
 //! Four spec variables are deliberately *not* read, because SDK 0.33
-//! exposes no way to wire them: `OTEL_BLRP_EXPORT_TIMEOUT` (log export
-//! timeout lives behind an experimental async-processor feature),
+//! exposes no way to wire them: `OTEL_BLRP_EXPORT_TIMEOUT` (the log
+//! batch timeout field itself only exists behind the experimental
+//! `experimental_logs_batch_log_processor_with_async_runtime` feature),
 //! `OTEL_METRIC_EXPORT_TIMEOUT` (the periodic reader has no timeout
-//! knob), `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` (no such span-limit
-//! field exists), and `OTEL_METRICS_EXEMPLAR_FILTER` (no exemplar-filter
-//! API exists). Claiming them without wiring them would be dead config.
+//! setter — its docs say the exporter enforces timeouts),
+//! `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` (no such field in SDK
+//! `SpanLimits`; spectro does not truncate values itself, because the
+//! SDK enforces the other span limits at record time inside `Span` and
+//! an export-time rewrite would be a second limit layer the SDK cannot
+//! see), and `OTEL_METRICS_EXEMPLAR_FILTER` (no exemplar-filter API
+//! exists). Claiming them without wiring them would be dead config.
 
 mod parse;
 

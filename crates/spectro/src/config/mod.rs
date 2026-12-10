@@ -90,6 +90,10 @@ pub struct Config {
     /// `Some(config)` = also write JSON log lines to rolling files,
     /// `None` = console only. See [`FileAppenderConfig`].
     pub(crate) file_appender: Option<FileAppenderConfig>,
+    /// Error callback invoked when the SDK reports an export or
+    /// shutdown failure; `None` = no callback. See
+    /// [`ConfigBuilder::on_error`](builder::ConfigBuilder::on_error).
+    pub(crate) on_error: Option<crate::diagnostics::ErrorCallback>,
     /// The redactor applied to span attributes, log fields, and metric
     /// labels before export and before local output. Defaults to the
     /// built-in redactor in `Standard` mode; see
@@ -118,6 +122,7 @@ impl Default for Config {
             custom_filters: Vec::new(),
             custom_attributes: Vec::new(),
             file_appender: None,
+            on_error: None,
             redactor: crate::redaction::default_redactor(),
         }
     }

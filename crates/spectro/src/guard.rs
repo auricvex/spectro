@@ -5,11 +5,13 @@
 use std::fmt::{Debug, Formatter};
 #[cfg(all(feature = "metrics", feature = "prometheus"))]
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 
+use crate::diagnostics::{DiagnosticError, DiagnosticsState, Signal, Stats};
 use crate::error::{Error, Result};
 #[cfg(feature = "metrics")]
 use crate::metrics::Metrics;
@@ -49,6 +51,9 @@ pub struct Guard {
     // as `trace_shutdown_timeout`.
     pub(crate) log_shutdown_timeout: Duration,
     pub(crate) service_name: String,
+    // S6: shared diagnostics state, fed by the layer installed at
+    // init and snapshotted by [`Guard::stats`].
+    pub(crate) diagnostics: Arc<DiagnosticsState>,
 }
 
 impl Debug for Guard {
@@ -67,6 +72,8 @@ impl Debug for Guard {
         // MS5: the per-signal shutdown bounds.
         debug.field("trace_shutdown_timeout", &self.trace_shutdown_timeout);
         debug.field("log_shutdown_timeout", &self.log_shutdown_timeout);
+        // S6: the current diagnostics snapshot.
+        debug.field("stats", &self.diagnostics.snapshot());
         debug.finish_non_exhaustive()
     }
 }
@@ -99,6 +106,40 @@ impl Guard {
         &self.service_name
     }
 
+    /// Snapshot the SDK self-diagnostics: dropped spans, logs, and
+    /// metrics, and failed export attempts per signal (see
+    /// [`Stats`]).
+    ///
+    /// Drop counts are `None` until the SDK has reported them, which
+    /// happens only at shutdown — so read the counts after
+    /// [`Guard::shutdown`] or [`Guard::shutdown_async`], not before.
+    /// `None` means "unknown", never "zero": before shutdown, drops
+    /// may already have happened without the total being known yet.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use spectro::Config;
+    ///
+    /// let builder = Config::builder().service_name("stats-doc");
+    /// # #[cfg(not(feature = "traces"))]
+    /// # let builder = builder.disable_tracing();
+    /// # #[cfg(not(feature = "logs"))]
+    /// # let builder = builder.disable_logging();
+    /// # #[cfg(not(feature = "metrics"))]
+    /// # let builder = builder.disable_metrics();
+    /// let mut guard = builder.init()?;
+    /// let stats = guard.stats();
+    /// assert_eq!(stats.trace_export_errors, 0);
+    /// assert!(stats.spans_dropped.is_none(), "unknown until shutdown");
+    /// guard.shutdown()?;
+    /// # Ok::<(), spectro::Error>(())
+    /// ```
+    #[must_use]
+    pub fn stats(&self) -> Stats {
+        self.diagnostics.snapshot()
+    }
+
     /// Flush all pending telemetry without shutting down.
     ///
     /// Flushes the trace, log, and metrics providers, and the file
@@ -120,6 +161,7 @@ impl Guard {
             #[cfg(feature = "metrics")]
             self.metrics.as_ref(),
             self.file_appender.as_ref(),
+            &self.diagnostics,
         )
     }
 
@@ -158,10 +200,11 @@ impl Guard {
     /// and `spawn_blocking` shutdowns complete from a current-thread
     /// runtime.
     ///
-    /// Dropped spans and logs are not reported here: the SDK counts a
-    /// full batch queue's drops internally and exposes no count to read
-    /// (the total appears only in its shutdown log events), so a
-    /// shutdown that dropped records still returns `Ok(())`.
+    /// Dropped spans and logs are reported through [`Guard::stats`],
+    /// not here: the SDK reports its drop totals as log events during
+    /// this shutdown, and the guard records them (see [`Stats`]). A
+    /// shutdown that dropped records still returns `Ok(())` unless an
+    /// export itself failed.
     ///
     /// # Errors
     ///
@@ -177,18 +220,29 @@ impl Guard {
             #[cfg(feature = "metrics")]
             self.metrics.as_ref(),
             self.file_appender.as_ref(),
+            &self.diagnostics,
         )
         .err();
+        // The providers move out here; remember which existed so the
+        // drop counts can be finalized below.
+        let had_traces = self.trace_provider.is_some();
+        let had_logs = self.log_provider.is_some();
         if let Err(error) = shutdown_providers(
             self.trace_provider.take(),
             self.trace_shutdown_timeout,
             self.log_provider.take(),
             self.log_shutdown_timeout,
+            &self.diagnostics,
         ) {
             if first.is_none() {
                 first = Some(error);
             }
         }
+        // S6: the SDK emits its drop totals at the start of the
+        // providers' shutdown, so the counts are known now even when
+        // the shutdown itself failed; fill in zero for any present
+        // provider that reported no drops.
+        self.diagnostics.finalize(had_traces, had_logs);
         // M13: stop accepting scrapes before shutting down the
         // providers, so no scrape races provider shutdown.
         #[cfg(all(feature = "metrics", feature = "prometheus"))]
@@ -202,6 +256,12 @@ impl Guard {
         #[cfg(feature = "metrics")]
         if let Some(metrics) = self.metrics.take() {
             if let Err(error) = metrics.shutdown() {
+                if let Error::Shutdown(message) = &error {
+                    self.diagnostics.report(DiagnosticError {
+                        signal: Signal::Metrics,
+                        message: message.clone(),
+                    });
+                }
                 if first.is_none() {
                     first = Some(error);
                 }
@@ -248,6 +308,9 @@ impl Guard {
         // there before the providers shut down.
         #[cfg(all(feature = "metrics", feature = "prometheus"))]
         let prometheus_listener = self.prometheus_listener.take();
+        // S6: the diagnostics state moves in too, for the same
+        // reporting and finalization as `shutdown`.
+        let diagnostics = Arc::clone(&self.diagnostics);
         tokio::task::spawn_blocking(move || {
             // MS5: flush first, on the blocking thread (same reason as
             // `shutdown`: the SDK shutdown swallows the final export's
@@ -258,18 +321,24 @@ impl Guard {
                 #[cfg(feature = "metrics")]
                 metrics.as_ref(),
                 file_appender.as_ref(),
+                &diagnostics,
             )
             .err();
+            let had_traces = trace_provider.is_some();
+            let had_logs = log_provider.is_some();
             if let Err(error) = shutdown_providers(
                 trace_provider,
                 trace_shutdown_timeout,
                 log_provider,
                 log_shutdown_timeout,
+                &diagnostics,
             ) {
                 if first.is_none() {
                     first = Some(error);
                 }
             }
+            // S6: finalize the drop counts, as in `shutdown`.
+            diagnostics.finalize(had_traces, had_logs);
             #[cfg(all(feature = "metrics", feature = "prometheus"))]
             if let Some(listener) = prometheus_listener {
                 if let Err(error) = listener.stop() {
@@ -281,6 +350,12 @@ impl Guard {
             #[cfg(feature = "metrics")]
             if let Some(metrics) = metrics {
                 if let Err(error) = metrics.shutdown() {
+                    if let Error::Shutdown(message) = &error {
+                        diagnostics.report(DiagnosticError {
+                            signal: Signal::Metrics,
+                            message: message.clone(),
+                        });
+                    }
                     if first.is_none() {
                         first = Some(error);
                     }
@@ -315,6 +390,12 @@ impl Drop for Guard {
 /// returning the first error. Every provider is flushed even if an
 /// earlier one fails.
 ///
+/// Each provider error is also reported to the diagnostics callback
+/// (see `DiagnosticsState::report`),
+/// so a failing export notifies the callback as well as the caller.
+/// The file writer has no signal and is not reported to the callback;
+/// its failure still surfaces through the returned error.
+///
 /// This is the shared body of [`Guard::flush`] and the flush-first
 /// phase of [`Guard::shutdown`]/[`Guard::shutdown_async`]: the SDK's
 /// `shutdown_with_timeout` discards the final export's result, so the
@@ -324,23 +405,36 @@ fn flush_providers(
     log_provider: Option<&SdkLoggerProvider>,
     #[cfg(feature = "metrics")] metrics: Option<&Metrics>,
     file_appender: Option<&crate::file_appender::FileAppender>,
+    diagnostics: &DiagnosticsState,
 ) -> Result<()> {
     let mut first: Option<Error> = None;
     if let Some(provider) = trace_provider {
         if let Err(error) = provider.force_flush() {
-            first = Some(Error::shutdown(format!("trace flush: {error}")));
+            let message = format!("trace flush: {error}");
+            diagnostics
+                .report(DiagnosticError { signal: Signal::Traces, message: message.clone() });
+            first = Some(Error::shutdown(message));
         }
     }
     if let Some(provider) = log_provider {
         if let Err(error) = provider.force_flush() {
+            let message = format!("log flush: {error}");
+            diagnostics.report(DiagnosticError { signal: Signal::Logs, message: message.clone() });
             if first.is_none() {
-                first = Some(Error::shutdown(format!("log flush: {error}")));
+                first = Some(Error::shutdown(message));
             }
         }
     }
     #[cfg(feature = "metrics")]
     if let Some(metrics) = metrics {
         if let Err(error) = metrics.flush() {
+            // `Metrics::flush` already wraps the SDK error as
+            // `Error::Shutdown("metrics flush: ...")`; report its
+            // inner message so the callback sees the same text.
+            if let Error::Shutdown(message) = &error {
+                diagnostics
+                    .report(DiagnosticError { signal: Signal::Metrics, message: message.clone() });
+            }
             if first.is_none() {
                 first = Some(error);
             }
@@ -362,25 +456,34 @@ fn flush_providers(
 
 /// Shut down the trace and log providers, returning the first error.
 ///
-/// Each provider shuts down with `shutdown_with_timeout` and its own
+/// Each provider is shut down with `shutdown_with_timeout` and its own
 /// bound (see [`Guard::shutdown`]), so a shutdown waits at most the
 /// configured exporter timeout per provider.
+///
+/// Each provider error is also reported to the diagnostics callback,
+/// as in [`flush_providers`].
 fn shutdown_providers(
     trace_provider: Option<SdkTracerProvider>,
     trace_timeout: Duration,
     log_provider: Option<SdkLoggerProvider>,
     log_timeout: Duration,
+    diagnostics: &DiagnosticsState,
 ) -> Result<()> {
     let mut first: Option<Error> = None;
     if let Some(provider) = trace_provider {
         if let Err(error) = provider.shutdown_with_timeout(trace_timeout) {
-            first = Some(Error::shutdown(format!("trace shutdown: {error}")));
+            let message = format!("trace shutdown: {error}");
+            diagnostics
+                .report(DiagnosticError { signal: Signal::Traces, message: message.clone() });
+            first = Some(Error::shutdown(message));
         }
     }
     if let Some(provider) = log_provider {
         if let Err(error) = provider.shutdown_with_timeout(log_timeout) {
+            let message = format!("log shutdown: {error}");
+            diagnostics.report(DiagnosticError { signal: Signal::Logs, message: message.clone() });
             if first.is_none() {
-                first = Some(Error::shutdown(format!("log shutdown: {error}")));
+                first = Some(Error::shutdown(message));
             }
         }
     }
@@ -410,6 +513,7 @@ mod tests {
             trace_shutdown_timeout: Duration::from_secs(5),
             log_shutdown_timeout: Duration::from_secs(5),
             service_name: "test-svc".to_string(),
+            diagnostics: Arc::new(DiagnosticsState::new(None, false)),
         }
     }
 
@@ -419,6 +523,26 @@ mod tests {
         guard.shutdown().expect("first shutdown succeeds");
         guard.shutdown().expect("second shutdown is a no-op");
         // Dropping after shutdown flushes nothing and never panics.
+    }
+
+    #[test]
+    fn stats_are_unknown_before_shutdown_and_zero_after() {
+        let mut guard = test_guard();
+        let stats = guard.stats();
+        assert_eq!(stats.spans_dropped, None, "unknown until shutdown");
+        assert_eq!(stats.logs_dropped, None, "unknown until shutdown");
+        assert_eq!(stats.metrics_dropped, None, "test guard has no metrics pipeline");
+        assert_eq!(stats.trace_export_errors, 0);
+        guard.shutdown().expect("shutdown succeeds");
+        let stats = guard.stats();
+        assert_eq!(
+            stats.spans_dropped,
+            Some(0),
+            "no drop event fired, so shutdown finalized the count to zero"
+        );
+        assert_eq!(stats.logs_dropped, Some(0));
+        guard.shutdown().expect("second shutdown is a no-op");
+        assert_eq!(guard.stats(), stats, "a second shutdown changes nothing");
     }
 
     #[test]

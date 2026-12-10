@@ -13,12 +13,14 @@
 //!   spans than the queue can drain returns promptly, and flush and
 //!   shutdown still succeed.
 //!
-//! What this cannot pin: the number of dropped spans/logs. SDK 0.33.1
-//! counts drops in private `AtomicUsize`s and reports the total only as
-//! a `tracing` log event at shutdown; there is no API to read it (see
-//! the `config::batch` module docs). The metrics export timeout (spec
-//! default 30 s) likewise has no knob on the thread-based periodic
-//! reader, so it is documented, not tested.
+//! What this cannot pin: the number of dropped spans/logs *as a live
+//! count* — SDK 0.33.1 counts drops in private `AtomicUsize`s and
+//! reports the total only as a `tracing` log event at shutdown, so the
+//! count is known only after shutdown, through `Guard::stats()` (see
+//! `tests/diagnostics.rs`, which pins it, and the `config::batch`
+//! module docs). The metrics export timeout (spec default 30 s)
+//! likewise has no knob on the thread-based periodic reader, so it is
+//! documented, not tested.
 
 #![cfg(all(feature = "traces", feature = "logs", feature = "metrics", feature = "otlp-http"))]
 

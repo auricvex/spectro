@@ -58,6 +58,8 @@ pub struct ConfigBuilder {
     custom_attributes: Vec<(String, String)>,
     /// Rolling file log appender settings; `None` = console only.
     file_appender: Option<FileAppenderConfig>,
+    /// Error callback, set by [`Self::on_error`]; `None` = no callback.
+    on_error: Option<crate::diagnostics::ErrorCallback>,
     /// An explicitly set redactor, which wins over mode + allowlist.
     redactor: Option<std::sync::Arc<dyn Redactor>>,
     /// Redaction mode for the built-in redactor, when no explicit
@@ -308,6 +310,46 @@ impl ConfigBuilder {
     #[must_use]
     pub fn file_appender(mut self, config: FileAppenderConfig) -> Self {
         self.file_appender = Some(config);
+        self
+    }
+
+    // ── Diagnostics ────────────────────────────────────────────────
+
+    /// Set the callback invoked when the SDK reports an export or
+    /// shutdown failure.
+    ///
+    /// The callback receives one [`DiagnosticError`](crate::diagnostics::DiagnosticError)
+    /// per failure, from whichever thread the SDK reports it on —
+    /// usually an SDK background worker thread, or the thread calling
+    /// [`Guard::flush`](crate::guard::Guard::flush) /
+    /// [`Guard::shutdown`](crate::guard::Guard::shutdown) when the
+    /// failure surfaces through their `Result`. It must be cheap and
+    /// non-blocking, must not call `flush` or `shutdown`, and cannot
+    /// panic the library (a panic is caught and swallowed). It may
+    /// fire more than once for a single underlying failure; use
+    /// [`Guard::stats`](crate::guard::Guard::stats) for counts.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use std::sync::atomic::{AtomicUsize, Ordering};
+    ///
+    /// static ERRORS: AtomicUsize = AtomicUsize::new(0);
+    ///
+    /// let _config = spectro::Config::builder()
+    ///     .service_name("my-service")
+    ///     .on_error(|_error| {
+    ///         ERRORS.fetch_add(1, Ordering::Relaxed);
+    ///     })
+    ///     .build()?;
+    /// # Ok::<(), spectro::Error>(())
+    /// ```
+    #[must_use]
+    pub fn on_error(
+        mut self,
+        callback: impl Fn(crate::diagnostics::DiagnosticError) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_error = Some(crate::diagnostics::ErrorCallback::new(callback));
         self
     }
 
@@ -590,6 +632,7 @@ impl ConfigBuilder {
             custom_filters: self.custom_filters,
             custom_attributes,
             file_appender: self.file_appender,
+            on_error: self.on_error,
             redactor,
         })
     }

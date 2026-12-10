@@ -8,9 +8,10 @@
 //! records one `http.server.request.duration` histogram measurement.
 //!
 //! This module is deliberately framework-agnostic: it takes plain values,
-//! not a request type, so any server can use it. Tower/axum middleware is
-//! a v1.1 item (S5) and lives in its own crate when that trigger fires —
-//! it is not built here, and no `tower` dependency is added.
+//! not a request type, so any server can use it. The tower/axum
+//! middleware ([`crate::tower`], v1.1 S5) builds on these helpers: it
+//! keeps one span live for the whole request and fills its attributes
+//! from [`HttpServerExchange`] at the end, so the two stay in agreement.
 //!
 //! # Cardinality
 //!

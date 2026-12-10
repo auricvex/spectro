@@ -29,6 +29,7 @@ otlp-json = ["dep:opentelemetry-otlp", "opentelemetry-otlp/http-json", "opentele
 prometheus = ["metrics", "dep:opentelemetry-prometheus", "dep:prometheus"]
 tokio = ["dep:tokio"]
 test = ["opentelemetry_sdk/testing"]
+tower = ["traces", "metrics", "dep:tower", "dep:http", "dep:axum"]
 
 [dependencies]
 thiserror.workspace = true
@@ -55,9 +56,18 @@ metrics = { workspace = true, optional = true }
 opentelemetry-prometheus = { workspace = true, optional = true }
 prometheus = { workspace = true, optional = true }
 opentelemetry-stdout = { workspace = true, optional = true }
+tower = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+axum = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+# Dev-only: axum for the tower example and tests (http1 + tokio serve,
+# tracing for the middleware path), tower with `util` for `service_fn` /
+# `oneshot` in tests and doc examples, http for request building.
+axum = { workspace = true, features = ["http1", "tokio", "tracing"] }
+tower = { workspace = true, features = ["util"] }
+http = { workspace = true }
 log = "0.4"
 # Test-only: the SDK `testing` feature provides the in-memory metric
 # exporter used to assert exported values in tests.
@@ -70,3 +80,7 @@ workspace = true
 [[bench]]
 name = "hot_paths"
 harness = false
+
+[[example]]
+name = "axum_telemetry"
+required-features = ["tower"]

@@ -106,6 +106,7 @@ once spectro 0.1.0 ships, so existing builds keep working.
 | `prometheus` | no | Prometheus scrape endpoint: mountable handler + standalone `:9464` listener |
 | `tokio` | no | `shutdown_async`, gRPC runtime support |
 | `test` | no | `TestTelemetry` harness: in-memory span/log/metric capture for downstream tests |
+| `tower` | no | tower/axum HTTP server + client middleware (implies `traces` + `metrics`) |
 
 `--no-default-features` still builds.
 
@@ -263,9 +264,9 @@ instruments and set attribute keys, aggregation, rename, and a per-stream
 cardinality limit (default 2000 distinct attribute combinations;
 overflow folds into one point marked `otel.metric.overflow=true`).
 Exemplars: SDK 0.33 exports none — there is no exemplar-filter API, so
-no filter is configurable; the policy (trace-based, only
-`trace_id`/`span_id`, at most 128 code points) is documented for when
-the SDK grows one. The `metrics` crate is bridged in: install the
+no filter is configurable. When the SDK gains a filter, spectro will
+default it to trace-based, keeping only the `trace_id`/`span_id` labels
+and a label budget of 128 code points. The `metrics` crate is bridged in: install the
 recorder with `Metrics::install_metrics_recorder(&metrics)` and existing
 `counter!`/`gauge!`/`histogram!` call sites work unchanged.
 
@@ -323,8 +324,11 @@ semantic-convention constants (`http.request.method`, `http.route`,
 concrete URL, user IDs, or request bodies. The span name is the fixed
 `"HTTP request"` (`tracing` bakes span names into static metadata, so a
 dynamic `{method} {route}` name does not compile); method and route are
-attributes, which is where backends group anyway. Framework middleware
-(axum/tower) arrives in v1.1 (S5).
+attributes, which is where backends group anyway. Framework middleware is
+`spectro::tower` (v1.1, S5): a tower `Layer` for axum routes that keeps one
+`"HTTP request"` span live for the whole request, records the same duration
+histogram plus an active-requests gauge, and propagates `traceparent` in
+both directions — see `examples/axum_telemetry.rs`.
 
 ### Known gaps
 
@@ -334,18 +338,25 @@ to apply them — split into two groups, because they fail differently:
 - **Validated but not applied** (a bad value still fails init with a
   typed error naming the variable; a good value is accepted and then
   has no effect): `OTEL_BSP_EXPORT_TIMEOUT` and
-  `OTEL_BSP_MAX_CONCURRENT_EXPORTS`. The SDK gates their setters
-  behind the experimental async-runtime batch processor, and the
-  thread-based processor spectro uses ignores both fields.
+  `OTEL_BSP_MAX_CONCURRENT_EXPORTS`. The SDK gates both setters behind
+  the experimental `experimental_trace_batch_span_processor_with_async_runtime`
+  feature, and the thread-based batch processor spectro uses ignores both
+  fields.
 - **Not read at all** (setting them, to any value, has no effect and
-  produces no error): `OTEL_BLRP_EXPORT_TIMEOUT` (the log batch
-  timeout setter is cfg-gated behind an experimental async-log-processor
-  feature), `OTEL_METRIC_EXPORT_TIMEOUT` (the periodic reader has no
-  timeout setter), `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` (no such
-  field in SDK `SpanLimits`), and `OTEL_METRICS_EXEMPLAR_FILTER` (no
-  exemplar-filter API in the SDK — all metric aggregators in SDK 0.33
-  hardcode empty exemplars, so no exemplar is ever exported, whatever
-  the filter setting).
+  produces no error): `OTEL_BLRP_EXPORT_TIMEOUT` (the log batch timeout
+  field itself only exists behind the experimental
+  `experimental_logs_batch_log_processor_with_async_runtime` feature),
+  `OTEL_METRIC_EXPORT_TIMEOUT` (the periodic reader has no timeout
+  setter — its docs say the exporter enforces timeouts),
+  `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` (no such field in SDK
+  `SpanLimits`; spectro does not truncate values itself, because the SDK
+  enforces the other span limits at record time inside `Span` and an
+  export-time rewrite would be a second limit layer the SDK cannot see),
+  and `OTEL_METRICS_EXEMPLAR_FILTER` (no exemplar-filter API in the SDK
+  — all metric aggregators in SDK 0.33 hardcode empty exemplars, so no
+  exemplar is ever exported, whatever the filter setting). When the SDK
+  gains a filter, spectro will default it to trace-based, keeping only
+  the `trace_id`/`span_id` labels and a label budget of 128 code points.
 
 OTLP/gRPC additionally requires a running Tokio runtime at
 exporter-build time (tonic spawns on it); without one, `init()` fails
@@ -354,9 +365,14 @@ call `init()` from within a Tokio runtime.
 
 Batch-processor drop counts are likewise not programmatically readable
 in SDK 0.33 (the counters are private; totals appear only in the SDK's
-shutdown log events), so `shutdown()` cannot yet report dropped
-span/log counts — surfacing them is S6 diagnostics work in v1.1. A
-full queue drops the record and never backpressures the request path.
+shutdown log events), so spectro captures those events itself:
+`Guard::stats()` reports dropped spans/logs after shutdown (and `0`
+for metrics, whose periodic reader has no queue and drops nothing),
+plus failed export attempts per signal, and `ConfigBuilder::on_error`
+registers a callback invoked when an export or shutdown fails. There
+is no exported count: the SDK exposes no counter for successful
+exports. A full queue drops the record and never backpressures the
+request path.
 
 ### Redaction
 

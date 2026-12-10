@@ -13,8 +13,10 @@
 //! (`BatchSpanProcessor::dropped_spans_count`,
 //! `BatchLogProcessor::dropped_logs_count`) — and reports the total only
 //! as a `tracing` log event at shutdown. There is no public API to read
-//! the count, so spectro cannot surface one without inventing it, and does
-//! not. The periodic metrics reader has no queue and drops nothing.
+//! the count, so spectro captures the shutdown events instead (see
+//! `crate::diagnostics`): [`Guard::stats`](crate::guard::Guard::stats)
+//! reports the totals after shutdown. The periodic metrics reader has no
+//! queue and drops nothing.
 
 use std::time::Duration;
 
@@ -31,7 +33,8 @@ pub(crate) struct BatchSettings {
     /// Maximum time to export one batch (`OTEL_BSP_EXPORT_TIMEOUT`).
     ///
     /// Traces only: SDK 0.33 exposes a log export timeout only behind the
-    /// experimental async log-processor feature, so the log pipeline has
+    /// experimental `experimental_logs_batch_log_processor_with_async_runtime`
+    /// feature, so the log pipeline has
     /// no equivalent field and `OTEL_BLRP_EXPORT_TIMEOUT` is not read at
     /// all. And even for traces the value is validated but not applied:
     /// the thread-based batch processor ignores it (see `batch_config`

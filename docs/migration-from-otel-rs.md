@@ -441,9 +441,9 @@ changed:
   `metrics.install_metrics_recorder()?` on the handle — so existing
   `counter!` / `gauge!` / `histogram!` call sites work unchanged.
 - Exemplars: SDK 0.33 has no exemplar-filter API and exports none, so
-  no exemplar filter is configurable in spectro either; the policy
-  (trace-based, only `trace_id` / `span_id`) is documented for when
-  the SDK grows one.
+  no exemplar filter is configurable in spectro either. When the SDK
+  gains a filter, spectro will default it to trace-based, keeping only
+  the `trace_id`/`span_id` labels and a label budget of 128 code points.
 
 ## 8. What is new in spectro (no otel-rs equivalent)
 
@@ -494,11 +494,26 @@ changed:
   **Validated but not applied** (a bad value still fails `init()`
   with a typed error naming the variable; a good value is accepted
   and then has no effect): `OTEL_BSP_EXPORT_TIMEOUT` and
-  `OTEL_BSP_MAX_CONCURRENT_EXPORTS`. **Not read at all** (setting
-  them has no effect and produces no error):
-  `OTEL_BLRP_EXPORT_TIMEOUT`, `OTEL_METRIC_EXPORT_TIMEOUT`,
-  `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT`, and
-  `OTEL_METRICS_EXEMPLAR_FILTER`. OTLP/gRPC requires a running Tokio
+  `OTEL_BSP_MAX_CONCURRENT_EXPORTS` — the SDK gates both setters
+  behind the experimental
+  `experimental_trace_batch_span_processor_with_async_runtime` feature,
+  and the thread-based batch processor spectro uses ignores both
+  fields. **Not read at all** (setting them has no effect and produces
+  no error): `OTEL_BLRP_EXPORT_TIMEOUT` (the log batch timeout field
+  itself only exists behind the experimental
+  `experimental_logs_batch_log_processor_with_async_runtime` feature),
+  `OTEL_METRIC_EXPORT_TIMEOUT` (the periodic reader has no timeout
+  setter — its docs say the exporter enforces timeouts),
+  `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT` (no such field in SDK
+  `SpanLimits`; spectro does not truncate values itself, because the
+  SDK enforces the other span limits at record time inside `Span` and
+  an export-time rewrite would be a second limit layer the SDK cannot
+  see), and `OTEL_METRICS_EXEMPLAR_FILTER` (no exemplar-filter API in
+  the SDK — all metric aggregators in SDK 0.33 hardcode empty
+  exemplars, so no exemplar is ever exported, whatever the filter
+  setting). When the SDK gains a filter, spectro will default it to
+  trace-based, keeping only the `trace_id`/`span_id` labels and a
+  label budget of 128 code points. OTLP/gRPC requires a running Tokio
   runtime at exporter-build time; drop counts are log-only in SDK
   0.33, so `shutdown()` cannot yet report them (S6, v1.1).
 
