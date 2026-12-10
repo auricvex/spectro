@@ -11,8 +11,8 @@
 use spectro::opentelemetry::trace::{Link, SpanKind, TraceId, TraceState};
 use spectro::opentelemetry::{Context, KeyValue};
 use spectro::{
-    Config, Error, ParentBased, Sampling, SamplingDecision, SamplingResult, ShouldSample,
-    TracingConfig, init_with_config,
+    Config, Error, ParentBased, Rule, Sampling, SamplingDecision, SamplingResult, SamplingRules,
+    ShouldSample, TracingConfig, init_with_config,
 };
 
 /// The variable named by an `InvalidConfig` error, if it is one.
@@ -107,4 +107,45 @@ fn custom_sampler_reaches_init() {
     tracing::info!("hello from the sampling init test");
     guard.flush().expect("flush succeeds");
     guard.shutdown().expect("shutdown succeeds");
+}
+
+#[test]
+fn sampling_rules_build_through_the_builder() {
+    let rules = SamplingRules::new(vec![
+        Rule::drop_route("/healthz").unwrap(),
+        Rule::drop_route("/metrics").unwrap(),
+        Rule::keep_errors(),
+    ])
+    .unwrap();
+    Config::builder()
+        .tracing(TracingConfig::builder().sampling_rules(rules).build())
+        .build()
+        .expect("sampling rules build through the builder");
+}
+
+#[test]
+fn sampling_rules_compose_with_a_custom_sampler_at_build() {
+    let rules =
+        SamplingRules::new(vec![Rule::drop_route("/healthz").unwrap(), Rule::keep_errors()])
+            .unwrap();
+    Config::builder()
+        .tracing(
+            TracingConfig::builder()
+                .sampling(Sampling::AlwaysOn)
+                .custom_sampler(Box::new(DropAllSampler))
+                .sampling_rules(rules)
+                .build(),
+        )
+        .build()
+        .expect("rules wrap a custom sampler");
+}
+
+#[test]
+fn invalid_sampling_rules_fail_at_build_with_a_typed_error() {
+    assert!(Rule::drop_route("").is_err());
+    assert!(Rule::drop_route("healthz").is_err());
+    assert!(Rule::drop_status_range(500, 400).is_err());
+    assert!(Rule::keep_slow(std::time::Duration::ZERO).is_err());
+    let err = Rule::drop_route("").unwrap_err();
+    assert_eq!(invalid_variable(&err), Some("tracing.sampling_rules"));
 }

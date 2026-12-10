@@ -33,6 +33,15 @@
 //! event plus a duplicate — and a log record the caller never asked for.
 //! Log the error yourself with `tracing::error!` if it should also appear
 //! in logs.
+//!
+//! # Redaction
+//!
+//! Attributes and event attributes recorded here are redacted at
+//! export and at local output by the redacting span processor (see
+//! [`crate::redaction`]): a secret value in `exception.message` or
+//! in a span attribute never reaches an exporter or the console.
+//! Redaction happens on span end, not at record time, so the span
+//! itself still carries the original values while it is live.
 
 use std::fmt::Display;
 

@@ -26,6 +26,7 @@
 //! | `OTEL_BLRP_SCHEDULE_DELAY`, `OTEL_BLRP_MAX_QUEUE_SIZE`, `OTEL_BLRP_MAX_EXPORT_BATCH_SIZE` | log batching |
 //! | `OTEL_METRIC_EXPORT_INTERVAL` | metric export interval (ms) |
 //! | `OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT`, `OTEL_SPAN_EVENT_COUNT_LIMIT`, `OTEL_SPAN_LINK_COUNT_LIMIT`, `OTEL_ATTRIBUTE_COUNT_LIMIT` | span limits |
+//! | `SPECTRO_PII_REDACTION_MODE` | redaction mode: `off`, `standard` (default), or `strict` |
 //!
 //! Parsing is strict: a set variable with a value that cannot be parsed
 //! fails with [`Error::InvalidConfig`] naming the variable, instead of
@@ -48,17 +49,18 @@ use std::time::Duration;
 
 use parse::{
     parse_bool, parse_compression_value, parse_exporter_kind, parse_headers_value, parse_millis,
-    parse_propagators_value, parse_protocol_value, parse_resource_attributes, parse_sampler_value,
-    parse_u32, parse_usize,
+    parse_propagators_value, parse_protocol_value, parse_redaction_mode_value,
+    parse_resource_attributes, parse_sampler_value, parse_u32, parse_usize,
 };
 
 use crate::config::batch::BatchSettings;
 use crate::config::signals::SpanLimits;
 use crate::config::{Compression, ExporterKind, Propagator, Protocol, Sampling};
 use crate::error::Error;
+use crate::redaction::RedactionMode;
 
 /// Per-signal exporter environment variables.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct SignalEnv {
     /// Endpoint from `OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT`.
     pub endpoint: Option<String>,
@@ -73,7 +75,7 @@ pub(crate) struct SignalEnv {
 }
 
 /// Parsed `OTel` environment variables (all optional).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct EnvConfig {
     /// Service name from `OTEL_SERVICE_NAME`.
     pub service_name: Option<String>,
@@ -115,6 +117,8 @@ pub(crate) struct EnvConfig {
     pub metric_export_interval: Option<Duration>,
     /// Span limits from `OTEL_SPAN_*_LIMIT` / `OTEL_ATTRIBUTE_COUNT_LIMIT`.
     pub span_limits: SpanLimits,
+    /// Redaction mode from `SPECTRO_PII_REDACTION_MODE`.
+    pub redaction_mode: Option<RedactionMode>,
 }
 
 /// Read standard `OTel` environment variables from the process.
@@ -312,6 +316,11 @@ fn read_env_from_fn(get: &dyn Fn(&str) -> Option<String>) -> Result<EnvConfig, E
 
     let span_limits = read_span_limits(get)?;
 
+    let redaction_mode = match present("SPECTRO_PII_REDACTION_MODE") {
+        Some(raw) => parse_redaction_mode_value(&raw)?,
+        None => None,
+    };
+
     Ok(EnvConfig {
         service_name: present("OTEL_SERVICE_NAME"),
         resource_attributes,
@@ -333,129 +342,9 @@ fn read_env_from_fn(get: &dyn Fn(&str) -> Option<String>) -> Result<EnvConfig, E
         logs_batch,
         metric_export_interval,
         span_limits,
+        redaction_mode,
     })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Build an env map from `key=value` pairs.
-    fn vars(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-        pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect()
-    }
-
-    #[test]
-    fn read_env_returns_a_config() {
-        // The process environment may or may not define OTEL_* variables;
-        // either way the call must not panic.
-        let _ = read_env();
-    }
-
-    #[test]
-    fn read_env_from_identity_vars() {
-        let env = read_env_from(&vars(&[
-            ("OTEL_SERVICE_NAME", "svc"),
-            ("OTEL_RESOURCE_ATTRIBUTES", "service.version=1.2.3,team=eng"),
-            ("OTEL_SDK_DISABLED", "true"),
-        ]))
-        .unwrap();
-        assert_eq!(env.service_name.as_deref(), Some("svc"));
-        assert_eq!(env.resource_attributes.len(), 2);
-        assert!(env.sdk_disabled);
-    }
-
-    #[test]
-    fn read_env_from_empty_values_are_unset() {
-        let env = read_env_from(&vars(&[
-            ("OTEL_SERVICE_NAME", ""),
-            ("OTEL_SDK_DISABLED", "  "),
-            ("OTEL_PROPAGATORS", ""),
-        ]))
-        .unwrap();
-        assert_eq!(env.service_name, None);
-        assert!(!env.sdk_disabled);
-        assert_eq!(env.propagators, None);
-    }
-
-    #[test]
-    fn read_env_from_generic_exporter_vars() {
-        let env = read_env_from(&vars(&[
-            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318"),
-            ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
-            ("OTEL_EXPORTER_OTLP_HEADERS", "x-api-key=<redacted>"),
-            ("OTEL_EXPORTER_OTLP_TIMEOUT", "2500"),
-            ("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip"),
-        ]))
-        .unwrap();
-        assert_eq!(env.endpoint.as_deref(), Some("http://localhost:4318"));
-        assert_eq!(env.protocol, Some(Protocol::Grpc));
-        assert_eq!(env.timeout, Some(Duration::from_millis(2500)));
-        assert_eq!(env.compression, Some(Compression::Gzip));
-        assert_eq!(env.headers.as_ref().map(HashMap::len), Some(1));
-    }
-
-    #[test]
-    fn read_env_from_per_signal_vars() {
-        let env = read_env_from(&vars(&[
-            ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://traces:4318"),
-            ("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "http/json"),
-            ("OTEL_EXPORTER_OTLP_LOGS_TIMEOUT", "1000"),
-            ("OTEL_TRACES_EXPORTER", "none"),
-            ("OTEL_METRICS_EXPORTER", "prometheus"),
-        ]))
-        .unwrap();
-        assert_eq!(env.traces.endpoint.as_deref(), Some("http://traces:4318"));
-        assert_eq!(env.metrics.protocol, Some(Protocol::HttpJson));
-        assert_eq!(env.logs.timeout, Some(Duration::from_millis(1000)));
-        assert_eq!(env.traces_kind, Some(ExporterKind::Disabled));
-        assert_eq!(env.metrics_kind, Some(ExporterKind::Prometheus));
-    }
-
-    #[test]
-    fn read_env_from_batch_and_limit_vars() {
-        let env = read_env_from(&vars(&[
-            ("OTEL_BSP_SCHEDULE_DELAY", "1000"),
-            ("OTEL_BSP_EXPORT_TIMEOUT", "5000"),
-            ("OTEL_BSP_MAX_QUEUE_SIZE", "1024"),
-            ("OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "256"),
-            ("OTEL_BSP_MAX_CONCURRENT_EXPORTS", "2"),
-            ("OTEL_BLRP_SCHEDULE_DELAY", "500"),
-            ("OTEL_METRIC_EXPORT_INTERVAL", "15000"),
-            ("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT", "64"),
-            ("OTEL_ATTRIBUTE_COUNT_LIMIT", "32"),
-        ]))
-        .unwrap();
-        assert_eq!(env.traces_batch.schedule_delay, Some(Duration::from_millis(1000)));
-        assert_eq!(env.traces_batch.export_timeout, Some(Duration::from_millis(5000)));
-        assert_eq!(env.traces_batch.max_queue_size, Some(1024));
-        assert_eq!(env.traces_batch.max_export_batch_size, Some(256));
-        assert_eq!(env.traces_batch.max_concurrent_exports, Some(2));
-        assert_eq!(env.logs_batch.schedule_delay, Some(Duration::from_millis(500)));
-        assert_eq!(env.metric_export_interval, Some(Duration::from_secs(15)));
-        // The specific span limit wins; the generic fills event/link.
-        assert_eq!(env.span_limits.attributes_per_span, Some(64));
-        assert_eq!(env.span_limits.attributes_per_event, Some(32));
-        assert_eq!(env.span_limits.attributes_per_link, Some(32));
-    }
-
-    #[test]
-    fn read_env_from_rejects_bad_values_naming_the_variable() {
-        for (key, value) in [
-            ("OTEL_SDK_DISABLED", "maybe"),
-            ("OTEL_EXPORTER_OTLP_PROTOCOL", "thrift"),
-            ("OTEL_EXPORTER_OTLP_TIMEOUT", "soon"),
-            ("OTEL_EXPORTER_OTLP_COMPRESSION", "zstd"),
-            ("OTEL_TRACES_SAMPLER", "sometimes"),
-            ("OTEL_PROPAGATORS", "datadog"),
-            ("OTEL_BSP_MAX_QUEUE_SIZE", "-1"),
-            ("OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT", "many"),
-        ] {
-            let err = read_env_from(&vars(&[(key, value)])).unwrap_err();
-            assert!(
-                matches!(err, Error::InvalidConfig { variable, .. } if variable == key),
-                "{key}={value} must fail naming {key}, got {err}"
-            );
-        }
-    }
-}
+mod tests;

@@ -1,5 +1,9 @@
 //! Builder for [`Config`].
 
+#[cfg(test)]
+mod tests;
+
+use super::loader::FileConfig;
 use super::resolve::{
     exporter_from_env, logs_from_env, metrics_from_env, take_attr, tracing_from_env,
 };
@@ -8,16 +12,17 @@ use super::{
     PrometheusConfig, Propagator, TracingConfig,
 };
 use crate::env::EnvConfig;
+use crate::redaction::{BuiltInRedactor, RedactionMode, Redactor};
 
 /// Builder for [`Config`].
 ///
-/// Resolution order: **builder values > env vars > hardcoded defaults**.
-///
-/// Standard `OTel` environment variables (`OTEL_SERVICE_NAME`,
-/// `OTEL_EXPORTER_OTLP_ENDPOINT`, etc.) are read automatically and
-/// applied as defaults that builder methods can override. A config file
-/// loader arrives in v1.1 (S1) as `ConfigBuilder::from_file`, slotting
-/// between env vars and defaults without changing [`Self::build`].
+/// Resolution order: **builder values > file values > env vars >
+/// hardcoded defaults**. A file loaded with [`Self::from_file`] — or
+/// named by the `SPECTRO_CONFIG_FILE` / `OTEL_CONFIG_FILE` environment
+/// variables and picked up by [`Self::build`] — fills what the builder
+/// leaves unset and overrides the standard `OTel` environment variables
+/// (`OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, etc.), which
+/// are themselves defaults the builder methods can override.
 ///
 /// # Example
 ///
@@ -53,6 +58,16 @@ pub struct ConfigBuilder {
     custom_attributes: Vec<(String, String)>,
     /// Rolling file log appender settings; `None` = console only.
     file_appender: Option<FileAppenderConfig>,
+    /// An explicitly set redactor, which wins over mode + allowlist.
+    redactor: Option<std::sync::Arc<dyn Redactor>>,
+    /// Redaction mode for the built-in redactor, when no explicit
+    /// redactor is set. Builder wins over `SPECTRO_PII_REDACTION_MODE`.
+    redaction_mode: Option<RedactionMode>,
+    /// Allowlisted field names for the built-in redactor.
+    allowlist: Vec<String>,
+    /// Parsed config file, if one was loaded with [`Self::from_file`]
+    /// or picked up from the environment by [`Self::build`].
+    file: Option<FileConfig>,
 }
 
 /// Tri-state for an optional sub-config: unset (use defaults),
@@ -74,6 +89,117 @@ impl ConfigBuilder {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Load configuration from a TOML file.
+    ///
+    /// The file is a **TOML subset of the `OTel` declarative schema — a
+    /// subset, not spec parity**. Only TOML is supported: a `.yaml`,
+    /// `.yml`, or `.json` path fails outright, and the file must parse
+    /// as TOML. The declarative schema itself is YAML-first; this loader
+    /// deliberately does not implement it, and does not accept YAML.
+    ///
+    /// # Supported fields
+    ///
+    /// Anything not listed here is an error (see below), never silently
+    /// ignored. Durations and counts are non-negative integers in
+    /// milliseconds / items; `compression = "none"` is the same as
+    /// leaving compression unset.
+    ///
+    /// * `[exporter]` — the global OTLP exporter, the file analogue of
+    ///   the generic `OTEL_EXPORTER_OTLP_*` variables: `endpoint`,
+    ///   `protocol` (`grpc`, `http/protobuf`, `http/json`), `timeout_ms`,
+    ///   `headers` (an inline table of strings), `compression`
+    ///   (`gzip` or `none`).
+    /// * `[resource]` — `attributes`, a list of `{ name, value }`
+    ///   tables in the declarative shape. Values may be strings,
+    ///   numbers, or booleans (stringified). Identity keys
+    ///   (`service.name`, `service.version`,
+    ///   `deployment.environment.name`, `service.namespace`,
+    ///   `service.instance.id`) fill the dedicated fields, exactly like
+    ///   `OTEL_RESOURCE_ATTRIBUTES`.
+    /// * `[propagator]` — `composite`, a list of propagator names
+    ///   (`tracecontext`, `baggage`, `b3`, `b3multi`, `jaeger`, `xray`;
+    ///   `none` on its own means no propagators).
+    /// * `[tracer_provider]`, `[meter_provider]`, `[logger_provider]` —
+    ///   one table per signal: `exporter` (`otlp`, `console`, `none`,
+    ///   plus `prometheus` for metrics only), an `[<signal>.otlp]`
+    ///   table with the same fields as `[exporter]`, and a
+    ///   `[<signal>.batch]` table (`schedule_delay_ms`,
+    ///   `max_queue_size`, `max_export_batch_size`; traces also
+    ///   `export_timeout_ms` and `max_concurrent_exports`, which are
+    ///   validated but not applied, like the matching env vars).
+    ///   Traces also take `sampler` (`always_on`, `always_off`,
+    ///   `traceidratio`, `parentbased_always_on`, `parentbased_always_off`,
+    ///   `parentbased_traceidratio`; `jaeger_remote` is rejected) with an
+    ///   optional `sampler_arg` ratio in `0.0..=1.0`, and a
+    ///   `[tracer_provider.span_limits]` table (`attributes_per_span`,
+    ///   `events_per_span`, `links_per_span`, `attributes_per_event`,
+    ///   `attributes_per_link`, `attribute_count_limit`). Metrics also
+    ///   take `export_interval_ms`.
+    ///
+    /// # Not supported
+    ///
+    /// * Multiple processors per signal: each signal has one (batch)
+    ///   processor, configured by the signal's `batch` table and its
+    ///   `otlp` exporter table. A `processors` key is rejected as an
+    ///   unknown field, and there is no `simple`-processor form.
+    /// * Anything outside the list above: TLS settings, retry policies,
+    ///   custom samplers, metric views, cardinality limits, the
+    ///   Prometheus listener, the file appender, console settings, log
+    ///   levels, and `allow_crate` are builder-only. There is no global
+    ///   disable flag — disable a signal with `exporter = "none"`.
+    /// * Bearer tokens and basic auth: use `headers` (for example an
+    ///   `Authorization` header). Secrets in a config file are the
+    ///   caller's responsibility.
+    ///
+    /// # Environment substitution
+    ///
+    /// Every string value supports `${VAR}` and `${VAR:-default}`
+    /// substitution from the process environment (`$${VAR}` writes a
+    /// literal `${VAR}`). `${VAR}` with no value set fails the load,
+    /// naming the variable; `:-default` applies when the variable is
+    /// unset or empty. Keys are never substituted.
+    ///
+    /// # Precedence
+    ///
+    /// Builder values beat file values beat env vars beat defaults.
+    /// Calling `from_file` twice keeps the last file; a builder value
+    /// set after `from_file` still wins over the file. Without an
+    /// explicit `from_file` call, [`Self::build`] (and therefore
+    /// [`Self::init`]) loads the file named by `SPECTRO_CONFIG_FILE`
+    /// when set, else `OTEL_CONFIG_FILE` — an explicit `from_file` wins
+    /// over both variables. A file that sets no endpoint still means
+    /// console-only: nothing is sent until an endpoint is configured
+    /// somewhere (builder, file, or environment).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::Error::ConfigFile`] naming the file when
+    /// it cannot be read, is not TOML, names an unset `${VAR}`, or holds
+    /// an unknown field or an invalid value (the field is named in the
+    /// reason).
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use std::io::Write;
+    ///
+    /// use spectro::Config;
+    ///
+    /// let path = std::env::temp_dir()
+    ///     .join(format!("spectro-from-file-{}.toml", std::process::id()));
+    /// let mut file = std::fs::File::create(&path)?;
+    /// writeln!(file, "[resource]")?;
+    /// writeln!(file, "attributes = [{{ name = \"service.name\", value = \"file-svc\" }}]")?;
+    /// drop(file);
+    /// let _config = Config::builder().from_file(&path)?.build()?;
+    /// std::fs::remove_file(&path)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn from_file(mut self, path: impl AsRef<std::path::Path>) -> crate::error::Result<Self> {
+        self.file = Some(super::loader::load_file(path.as_ref())?);
+        Ok(self)
     }
 
     // ── Service identity ───────────────────────────────────────────
@@ -256,6 +382,70 @@ impl ConfigBuilder {
         self
     }
 
+    // ── Redaction ────────────────────────────────────────────────
+
+    /// Set the redactor applied to span attributes, log fields, and
+    /// metric labels before export and before local output.
+    ///
+    /// This wins over [`Self::redaction_mode`] and [`Self::allow_field`]:
+    /// a custom redactor replaces the built-in one entirely. Without
+    /// this call, the built-in redactor is used with the configured
+    /// mode (builder, then `SPECTRO_PII_REDACTION_MODE`, then
+    /// `Standard`) and allowlist.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use spectro::redaction::{BuiltInRedactor, RedactionMode};
+    /// use spectro::Config;
+    /// use std::sync::Arc;
+    ///
+    /// let _config = Config::builder()
+    ///     .service_name("my-service")
+    ///     .redactor(Arc::new(BuiltInRedactor::new(RedactionMode::Strict, ["http.route"])))
+    ///     .build()?;
+    /// # Ok::<(), spectro::Error>(())
+    /// ```
+    #[must_use]
+    pub fn redactor(mut self, redactor: std::sync::Arc<dyn Redactor>) -> Self {
+        self.redactor = Some(redactor);
+        self
+    }
+
+    /// Set the redaction mode for the built-in redactor (`Off`,
+    /// `Standard`, `Strict`; default `Standard`).
+    ///
+    /// A builder mode wins over `SPECTRO_PII_REDACTION_MODE`. Has no
+    /// effect when [`Self::redactor`] sets an explicit redactor.
+    #[must_use]
+    pub fn redaction_mode(mut self, mode: RedactionMode) -> Self {
+        self.redaction_mode = Some(mode);
+        self
+    }
+
+    /// Allow a field to pass through redaction unredacted, even when
+    /// its value looks secret-like — for example a `user.email` field
+    /// the operator has decided is safe to record.
+    ///
+    /// Matched case-insensitively on the field name, ignoring `.` /
+    /// `_` / `-` differences. Has no effect when [`Self::redactor`]
+    /// sets an explicit redactor.
+    #[must_use]
+    pub fn allow_field(mut self, field: impl Into<String>) -> Self {
+        self.allowlist.push(field.into());
+        self
+    }
+
+    /// Allow several fields to pass through redaction unredacted.
+    /// See [`Self::allow_field`].
+    #[must_use]
+    pub fn allow_fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        for field in fields {
+            self.allowlist.push(field.into());
+        }
+        self
+    }
+
     /// Run a custom resource detector and add the attributes it returns.
     ///
     /// This is the hook for resource attributes spectro does not detect
@@ -274,13 +464,22 @@ impl ConfigBuilder {
 
     /// Build the resolved configuration.
     ///
-    /// Resolution: builder values → env vars → hardcoded defaults.
+    /// Resolution: builder values → file values → env vars → hardcoded
+    /// defaults. Without an explicit [`Self::from_file`] call, the file
+    /// named by `SPECTRO_CONFIG_FILE` (else `OTEL_CONFIG_FILE`) is
+    /// loaded here; a bad env var still fails the build even when the
+    /// builder or the file overrides that setting.
     ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::InvalidConfig`] when a set `OTel`
-    /// environment variable cannot be parsed.
-    pub fn build(self) -> crate::error::Result<Config> {
+    /// environment variable cannot be parsed, or
+    /// [`crate::error::Error::ConfigFile`] when a config file named by
+    /// the environment cannot be loaded.
+    pub fn build(mut self) -> crate::error::Result<Config> {
+        if self.file.is_none() {
+            self.file = super::loader::load_file_from_env()?;
+        }
         let env = crate::env::read_env()?;
         self.build_with_env(&env)
     }
@@ -288,8 +487,22 @@ impl ConfigBuilder {
     /// Build the resolved configuration from explicitly parsed env vars.
     ///
     /// The same resolution as [`Self::build`], but deterministic: tests
-    /// pass a parsed map instead of reading the process environment.
+    /// pass a parsed map instead of reading the process environment. A
+    /// file loaded with [`Self::from_file`] is merged over `env` first,
+    /// so file values beat env values here too.
     pub(crate) fn build_with_env(self, env: &EnvConfig) -> crate::error::Result<Config> {
+        // A loaded file sits between the builder and the env vars: merge
+        // it over the parsed env first, then resolve exactly as before —
+        // builder values still win, and a file value beats the env var
+        // it replaces.
+        let merged_env;
+        let env = match &self.file {
+            Some(file) => {
+                merged_env = file.apply_to_env(env);
+                &merged_env
+            }
+            None => env,
+        };
         // Identity keys in OTEL_RESOURCE_ATTRIBUTES fill the dedicated
         // fields when the builder and OTEL_SERVICE_NAME leave them unset,
         // and are removed from the attribute list so they cannot later
@@ -344,6 +557,17 @@ impl ConfigBuilder {
             Maybe::Unset => metrics_from_env(env, exporter.as_ref()),
         };
 
+        // Redaction: an explicit redactor wins; otherwise the built-in
+        // redactor with the builder mode, the env mode, or Standard,
+        // plus the builder allowlist.
+        let redactor = match self.redactor {
+            Some(redactor) => redactor,
+            None => std::sync::Arc::new(BuiltInRedactor::new(
+                self.redaction_mode.or(env.redaction_mode).unwrap_or_default(),
+                self.allowlist,
+            )),
+        };
+
         Ok(Config {
             service_name,
             service_version,
@@ -366,130 +590,7 @@ impl ConfigBuilder {
             custom_filters: self.custom_filters,
             custom_attributes,
             file_appender: self.file_appender,
+            redactor,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
-
-    use super::*;
-    use crate::config::ExporterKind;
-
-    /// Build an env map from `key=value` pairs.
-    fn vars(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-        pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect()
-    }
-
-    /// Parse env vars, then build a config from them.
-    fn build_with(pairs: &[(&str, &str)]) -> Config {
-        let env = crate::env::read_env_from(&vars(pairs)).unwrap();
-        Config::builder().build_with_env(&env).unwrap()
-    }
-
-    #[test]
-    fn builder_beats_env_beats_defaults() {
-        let env = crate::env::read_env_from(&vars(&[
-            ("OTEL_SERVICE_NAME", "env-svc"),
-            ("OTEL_RESOURCE_ATTRIBUTES", "service.version=9.9.9"),
-        ]))
-        .unwrap();
-        // Builder wins over env.
-        let config = Config::builder().service_name("builder-svc").build_with_env(&env).unwrap();
-        assert_eq!(config.service_name, "builder-svc");
-        // Env fills what the builder leaves unset.
-        assert_eq!(config.service_version, "9.9.9");
-        // Env wins over the default.
-        let config = Config::builder().build_with_env(&env).unwrap();
-        assert_eq!(config.service_name, "env-svc");
-        // Defaults when nothing is set.
-        let empty = crate::env::read_env_from(&vars(&[])).unwrap();
-        let config = Config::builder().build_with_env(&empty).unwrap();
-        assert_eq!(config.service_name, "unknown-service");
-        assert_eq!(config.service_version, "0.0.0");
-    }
-
-    #[test]
-    fn resource_attributes_fill_identity_and_do_not_leak() {
-        let config = build_with(&[(
-            "OTEL_RESOURCE_ATTRIBUTES",
-            "service.name=attr-svc,service.version=2.0.0,service.namespace=ns,\
-             deployment.environment.name=staging,service.instance.id=i-1,team=eng",
-        )]);
-        assert_eq!(config.service_name, "attr-svc");
-        assert_eq!(config.service_version, "2.0.0");
-        assert_eq!(config.service_namespace.as_deref(), Some("ns"));
-        assert_eq!(config.environment, "staging");
-        assert_eq!(config.service_instance_id.as_deref(), Some("i-1"));
-        // Only the non-identity attribute remains in the list.
-        assert_eq!(config.custom_attributes, vec![("team".to_string(), "eng".to_string())]);
-    }
-
-    #[test]
-    fn sdk_disabled_disables_unset_signals_only() {
-        let config = build_with(&[("OTEL_SDK_DISABLED", "true")]);
-        assert!(config.tracing.is_none());
-        assert!(config.logs.is_none());
-        assert!(config.metrics.is_none());
-        // An explicitly built signal wins over the kill-switch.
-        let env = crate::env::read_env_from(&vars(&[("OTEL_SDK_DISABLED", "true")])).unwrap();
-        let config = Config::builder()
-            .tracing(TracingConfig::builder().build())
-            .build_with_env(&env)
-            .unwrap();
-        assert!(config.tracing.is_some());
-        assert!(config.logs.is_none());
-    }
-
-    #[test]
-    fn per_signal_exporter_overrides_generic() {
-        let config = build_with(&[
-            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://generic:4318"),
-            ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://traces:4318"),
-            ("OTEL_EXPORTER_OTLP_TIMEOUT", "1000"),
-            ("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "2000"),
-        ]);
-        let tracing = config.tracing.unwrap();
-        let traces_exporter = tracing.exporter.unwrap();
-        assert_eq!(traces_exporter.endpoint.as_deref(), Some("http://traces:4318"));
-        assert_eq!(traces_exporter.timeout, std::time::Duration::from_millis(2000));
-        // Metrics and logs keep the generic endpoint and timeout.
-        let metrics = config.metrics.unwrap();
-        let metrics_exporter = metrics.exporter.unwrap();
-        assert_eq!(metrics_exporter.endpoint.as_deref(), Some("http://generic:4318"));
-        assert_eq!(metrics_exporter.timeout, std::time::Duration::from_millis(1000));
-    }
-
-    #[test]
-    fn exporter_kind_none_disables_only_that_signal() {
-        let config = build_with(&[("OTEL_TRACES_EXPORTER", "none")]);
-        assert!(config.tracing.is_none());
-        assert!(config.logs.is_some());
-        assert!(config.metrics.is_some());
-        let config = build_with(&[("OTEL_METRICS_EXPORTER", "prometheus")]);
-        assert_eq!(config.metrics.unwrap().exporter_kind, Some(ExporterKind::Prometheus));
-    }
-
-    #[test]
-    fn propagators_from_env_and_builder() {
-        let config = build_with(&[("OTEL_PROPAGATORS", "b3,jaeger")]);
-        assert_eq!(config.propagators, vec![Propagator::B3, Propagator::Jaeger]);
-        let env = crate::env::read_env_from(&vars(&[("OTEL_PROPAGATORS", "b3")])).unwrap();
-        let config =
-            Config::builder().propagators([Propagator::XRay]).build_with_env(&env).unwrap();
-        assert_eq!(config.propagators, vec![Propagator::XRay]);
-        let config = build_with(&[("OTEL_PROPAGATORS", "none")]);
-        assert_eq!(config.propagators, []);
-    }
-
-    #[test]
-    fn resource_detector_hook_adds_attributes() {
-        let env = crate::env::read_env_from(&vars(&[])).unwrap();
-        let config = Config::builder()
-            .resource_detector(|| vec![("detected".to_string(), "yes".to_string())])
-            .build_with_env(&env)
-            .unwrap();
-        assert!(config.custom_attributes.contains(&("detected".to_string(), "yes".to_string())));
     }
 }

@@ -36,7 +36,9 @@ use crate::error::{Error, Result};
 /// The provider keeps the configured sampler and span limits exactly
 /// as the OTLP provider does; only the exporter differs: a simple
 /// span processor with the stdout exporter instead of the batch
-/// processor with the OTLP exporter.
+/// processor with the OTLP exporter. Span attributes are redacted the
+/// same way (see [`crate::tracing::build_tracer_provider`]), so the
+/// printed spans never carry secrets either.
 ///
 /// # Errors
 ///
@@ -49,11 +51,17 @@ pub(crate) fn build_console_tracer_provider(
     let Some(tracing) = config.tracing.as_ref() else {
         return Err(Error::invalid_config("tracing", "tracing is not configured"));
     };
+    let processor = crate::redaction::processors::RedactingSpanProcessor::new(
+        opentelemetry_sdk::trace::SimpleSpanProcessor::new(
+            opentelemetry_stdout::SpanExporter::default(),
+        ),
+        config.redactor.clone(),
+    );
     Ok(opentelemetry_sdk::trace::SdkTracerProvider::builder()
         .with_resource(resource.clone())
-        .with_sampler(crate::tracing::sampler_from(tracing))
+        .with_sampler(crate::tracing::sampler_from(tracing)?)
         .with_span_limits(span_limits(&tracing.span_limits))
-        .with_simple_exporter(opentelemetry_stdout::SpanExporter::default())
+        .with_span_processor(processor)
         .build())
 }
 

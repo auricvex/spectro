@@ -111,11 +111,12 @@ once spectro 0.1.0 ships, so existing builds keep working.
 
 ## Configuration
 
-Precedence is builder > environment variables > defaults. A config
-file loader arrives in v1.1 (S1) as `ConfigBuilder::from_file`,
-slotting between env vars and defaults. A bad value in a variable
-spectro reads fails `build()`/`init()` with a typed error naming the
-variable — never a panic, never silently sampling everything.
+Precedence is builder > config file > environment variables >
+defaults. A bad value in a variable spectro reads fails `build()` /
+`init()` with a typed error naming the variable — never a panic, never
+silently sampling everything. The same holds for a config file: a
+missing, unparseable, or invalid file fails with a typed
+`Error::ConfigFile` naming the file and the field.
 
 `RUST_LOG` filters logs and console output only; the sampler filters
 traces. The two never empty each other.
@@ -139,6 +140,7 @@ spans export.
 | Propagation | `OTEL_PROPAGATORS` (default `tracecontext,baggage`; also `b3`, `b3multi`, `jaeger`, `xray`, `none`) |
 | Batching | `OTEL_BSP_SCHEDULE_DELAY`, `OTEL_BSP_EXPORT_TIMEOUT`¹, `OTEL_BSP_MAX_QUEUE_SIZE`, `OTEL_BSP_MAX_EXPORT_BATCH_SIZE`, `OTEL_BSP_MAX_CONCURRENT_EXPORTS`¹, `OTEL_BLRP_SCHEDULE_DELAY`, `OTEL_BLRP_MAX_QUEUE_SIZE`, `OTEL_BLRP_MAX_EXPORT_BATCH_SIZE`, `OTEL_METRIC_EXPORT_INTERVAL` |
 | Span limits | `OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT`, `OTEL_SPAN_EVENT_COUNT_LIMIT`, `OTEL_SPAN_LINK_COUNT_LIMIT`, `OTEL_ATTRIBUTE_COUNT_LIMIT` |
+| Redaction | `SPECTRO_PII_REDACTION_MODE` (`off` / `standard` / `strict`, default `standard`) |
 | Not honoured (see Known gaps) | `OTEL_BLRP_EXPORT_TIMEOUT`, `OTEL_METRIC_EXPORT_TIMEOUT`, `OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT`, `OTEL_METRICS_EXEMPLAR_FILTER` |
 
 ¹ Validated but not applied — see Known gaps.
@@ -154,14 +156,81 @@ exports via OTLP, while signals without any endpoint stay console-only.
 signals that are builder-unset; an explicitly built sub-config wins
 over it.
 
+### Config file
+
+`Config::builder().from_file("spectro.toml")` loads a **TOML subset of
+the OTel declarative schema — a subset, not spec parity**. Only TOML is
+supported (a `.yaml`/`.yml`/`.json` path fails outright); the
+declarative schema itself is YAML-first, and this loader deliberately
+does not implement it. Without an explicit `from_file` call, `build()`
+loads the file named by `SPECTRO_CONFIG_FILE` when set, else
+`OTEL_CONFIG_FILE`. String values support `${VAR}` and
+`${VAR:-default}` substitution (`$${VAR}` writes a literal `${VAR}`);
+an unset `${VAR}` fails the load, naming the variable.
+
+```toml
+[exporter]                                   # global OTLP exporter
+endpoint = "http://localhost:4318"
+protocol = "http/protobuf"                   # grpc | http/protobuf | http/json
+timeout_ms = 10000
+compression = "gzip"                         # gzip | none
+headers = { "x-api-key" = "${API_KEY}" }
+
+[resource]
+attributes = [
+  { name = "service.name", value = "my-service" },
+  { name = "team", value = "eng" },
+]
+
+[propagator]
+composite = ["tracecontext", "baggage"]
+
+[tracer_provider]
+exporter = "otlp"                           # otlp | console | none
+sampler = "parentbased_traceidratio"
+sampler_arg = 0.25
+
+[tracer_provider.otlp]
+endpoint = "http://traces:4318"
+
+[tracer_provider.batch]
+schedule_delay_ms = 5000
+max_queue_size = 2048
+
+[meter_provider]
+exporter = "prometheus"                     # otlp | console | none | prometheus
+export_interval_ms = 15000
+
+[logger_provider]
+exporter = "none"
+```
+
+Supported per signal: the `exporter` kind, an `otlp` table with the
+same fields as `[exporter]`, a `batch` table (`schedule_delay_ms`,
+`max_queue_size`, `max_export_batch_size`; traces also
+`export_timeout_ms` and `max_concurrent_exports`, validated but not
+applied), plus `sampler`/`sampler_arg` and `span_limits` for traces and
+`export_interval_ms` for metrics. Not supported: multiple processors
+per signal (one batch processor; a `processors` key is rejected), TLS,
+retry policies, custom samplers, metric views, the Prometheus listener,
+the file appender, console settings, log levels, and `allow_crate`
+(builder-only), bearer/basic auth (use `headers`), and any global
+disable flag (disable a signal with `exporter = "none"`). A file that
+sets no endpoint still means console-only.
+
 ### Sampling
 
 Default is `parentbased_always_on`. A custom sampler can be plugged in
 with `TracingConfigBuilder::custom_sampler(Box<dyn ShouldSample>)` — it
 takes precedence over any `Sampling` strategy. `ShouldSample`,
 `SamplingResult`, and `SamplingDecision` are re-exported from the spectro
-root so no direct SDK dependency is needed. Rule-based sampling arrives
-in v1.1 (S4).
+root so no direct SDK dependency is needed. Rule-based sampling
+(experimental, non-spec, v1.1 S4) wraps the sampler with
+`TracingConfigBuilder::sampling_rules(SamplingRules)`: drop rules
+(`Rule::drop_route("/healthz")`, `Rule::drop_status_range`) win over the
+inner sampler, `Rule::keep_errors()` keeps 100% of error spans, and
+`Rule::keep_slow` / `Rule::keep_status_range` exempt matching spans
+from later drop rules while deferring to the inner sampler.
 
 ### Propagation
 
@@ -291,10 +360,33 @@ full queue drops the record and never backpressures the request path.
 
 ### Redaction
 
-v1.0 ships the `Redactor` trait so redaction hooks can be written
-against spectro today; built-in patterns (auth headers, tokens, email,
-card-like numbers, JWT, AWS keys) arrive in v1.1 (S3). Never log
-`Authorization`, `Cookie`, or `x-api-key` values.
+Built-in redaction ships in v1.1 (S3): `BuiltInRedactor` implements the
+v1.0 `Redactor` trait with hand-rolled, regex-free patterns —
+`Authorization` / `Cookie` / `x-api-key` header values, Bearer tokens,
+JWTs, generic high-entropy API keys, AWS access keys (`AKIA…`) and
+secret keys, email addresses, Luhn-checked card-like numbers, and
+password / private-key / blob value shapes — not just the field names.
+It runs everywhere telemetry leaves the process: span attributes (and
+span-event/link attributes) are redacted on span end before export,
+log fields and bodies are scrubbed as the record is built, metric
+labels are redacted at bind time, and console/file output lines are
+scrubbed before they are written. Never log `Authorization`, `Cookie`,
+or `x-api-key` values.
+
+| Setting | Values | Default |
+|---|---|---|
+| `SPECTRO_PII_REDACTION_MODE` | `off` / `standard` / `strict` (case-insensitive) | `standard` |
+
+`standard` redacts sensitive-named fields and secret-shaped values and
+scrubs secret spans out of free text. `strict` additionally redacts
+every string value whose field is not on the allowlist (numbers and
+booleans still pass, except card-like integers). `off` passes
+everything through. The allowlist is builder-only
+(`ConfigBuilder::allow_field` / `allow_fields`): allowlisted fields
+pass through in every mode. Matching is case-insensitive and ignores
+`.` / `_` / `-` differences, so `user.email`, `user_email`, and
+`user-email` are the same field. A bad env value fails `build()` /
+`init()` with a typed error naming the variable.
 
 ## Development
 
@@ -344,7 +436,7 @@ cargo run -p spectro --example basic
 | `crates/spectro/src/span.rs` | `SpanExt`, `InstrumentedResult`, `TimingContext`. |
 | `crates/spectro/src/filter.rs` | `EnvFilter` building, `FilterBuilder`. |
 | `crates/spectro/src/propagate.rs` | Global propagator setup (TraceContext + Baggage, legacy opt-ins). |
-| `crates/spectro/src/redaction.rs` | `Redactor` trait (built-ins arrive in v1.1). |
+| `crates/spectro/src/redaction/` | `Redactor` trait + `BuiltInRedactor` built-ins, span/log/format redaction. |
 | `crates/spectro/src/semconv.rs` | HTTP server semconv: span + duration histogram. |
 | `crates/spectro/src/test.rs` | `TestTelemetry` harness (`test` feature). |
 | `crates/spectro/src/macros.rs` | `try_record!` / `try_record_return!`. |

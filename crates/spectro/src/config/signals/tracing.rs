@@ -7,7 +7,7 @@ use opentelemetry_sdk::trace::ShouldSample;
 use super::ExporterKind;
 use crate::config::batch::BatchSettings;
 use crate::config::sampling::CustomSampler;
-use crate::config::{Exporter, Sampling};
+use crate::config::{Exporter, Sampling, SamplingRules};
 
 /// Span collection limits.
 ///
@@ -33,6 +33,11 @@ pub(crate) struct SpanLimits {
 #[derive(Debug, Clone, Default)]
 pub struct TracingConfig {
     pub(crate) sampling: Sampling,
+    /// Rule-based sampling (experimental, non-spec): rules that drop or
+    /// keep spans by route, status code, or error, wrapped around the
+    /// sampler above. Empty by default: with no rules the sampler above
+    /// decides every span.
+    pub(crate) sampling_rules: SamplingRules,
     /// Per-signal exporter override; `None` means "use the global exporter".
     pub(crate) exporter: Option<Exporter>,
     /// Per-signal export kind; `None` means "from the environment, else OTLP".
@@ -70,6 +75,37 @@ impl TracingConfigBuilder {
     #[must_use]
     pub fn sampling(mut self, strategy: Sampling) -> Self {
         self.config.sampling = strategy;
+        self
+    }
+
+    /// Set rule-based sampling: drop or keep spans by route, status
+    /// code, or error, wrapped around the sampler from
+    /// [`Self::sampling`] (or the custom sampler from
+    /// [`Self::custom_sampler`]).
+    ///
+    /// Experimental and clearly non-spec (v1.1, S4): see
+    /// [`SamplingRules`] for the composition semantics — drop rules win
+    /// over the inner sampler, the error rule keeps 100% of error
+    /// spans, and other keep rules defer to the inner sampler. Rules
+    /// are validated when built ([`SamplingRules::new`]) and again at
+    /// init, so an invalid rule fails with a typed error, never a panic.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use spectro::{Rule, SamplingRules, TracingConfig};
+    ///
+    /// let rules = SamplingRules::new(vec![
+    ///     Rule::drop_route("/healthz")?,
+    ///     Rule::drop_route("/metrics")?,
+    ///     Rule::keep_errors(),
+    /// ])?;
+    /// let _tracing = TracingConfig::builder().sampling_rules(rules).build();
+    /// # Ok::<(), spectro::Error>(())
+    /// ```
+    #[must_use]
+    pub fn sampling_rules(mut self, rules: SamplingRules) -> Self {
+        self.config.sampling_rules = rules;
         self
     }
 

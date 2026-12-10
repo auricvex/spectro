@@ -45,6 +45,8 @@
 //! spans and log records from the system clock with no injection
 //! point, so snapshot tests must ignore or normalise timestamps.
 
+use std::fmt;
+use std::sync::Arc;
 #[cfg(feature = "traces")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -81,14 +83,20 @@ use crate::error::{Error, Result};
 use crate::guard::Guard;
 #[cfg(feature = "metrics")]
 use crate::metrics::Metrics;
+use crate::redaction::{BuiltInRedactor, RedactionMode, Redactor};
+
+mod providers;
 
 /// Builder for [`TestTelemetry`].
 ///
-/// Start from [`TestTelemetry::builder`]. Both fields have
-/// test-friendly defaults: the service name is `test-service`, and IDs
+/// Start from [`TestTelemetry::builder`]. The fields have
+/// test-friendly defaults: the service name is `test-service`, IDs
 /// are random (like production) unless
-/// [`TestTelemetryBuilder::deterministic_ids`] opts into sequential IDs.
-#[derive(Debug, Clone)]
+/// [`TestTelemetryBuilder::deterministic_ids`] opts into sequential IDs,
+/// and redaction uses the built-in redactor in standard mode unless
+/// [`TestTelemetryBuilder::redactor`] or
+/// [`TestTelemetryBuilder::redaction_mode`] says otherwise.
+#[derive(Clone)]
 #[must_use]
 pub struct TestTelemetryBuilder {
     service_name: String,
@@ -97,11 +105,42 @@ pub struct TestTelemetryBuilder {
     // set but never read.
     #[cfg_attr(not(feature = "traces"), allow(dead_code))]
     deterministic_ids: bool,
+    // The redactor for the harness's span, log, and metric pipelines.
+    // Resolved in `TestTelemetry::build`: an explicit redactor wins,
+    // then the mode, then the default built-in in standard mode.
+    // Only read when at least one signal feature is on.
+    #[cfg_attr(
+        not(any(feature = "traces", feature = "logs", feature = "metrics")),
+        allow(dead_code)
+    )]
+    redactor: Option<Arc<dyn Redactor>>,
+    #[cfg_attr(
+        not(any(feature = "traces", feature = "logs", feature = "metrics")),
+        allow(dead_code)
+    )]
+    redaction_mode: Option<RedactionMode>,
 }
 
 impl Default for TestTelemetryBuilder {
     fn default() -> Self {
-        Self { service_name: "test-service".to_string(), deterministic_ids: false }
+        Self {
+            service_name: "test-service".to_string(),
+            deterministic_ids: false,
+            redactor: None,
+            redaction_mode: None,
+        }
+    }
+}
+
+impl fmt::Debug for TestTelemetryBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Manual impl: `Arc<dyn Redactor>` has no `Debug` (the trait
+        // carries no `Debug` supertrait, deliberately — see
+        // `redaction`), so the derive cannot cover the redactor fields.
+        f.debug_struct("TestTelemetryBuilder")
+            .field("service_name", &self.service_name)
+            .field("deterministic_ids", &self.deterministic_ids)
+            .finish_non_exhaustive()
     }
 }
 
@@ -120,6 +159,22 @@ impl TestTelemetryBuilder {
     /// helps targeted assertions, not full snapshots.
     pub fn deterministic_ids(mut self, deterministic: bool) -> Self {
         self.deterministic_ids = deterministic;
+        self
+    }
+
+    /// Use this redactor for the harness's span, log, and metric
+    /// pipelines, instead of the default built-in one. Defaults to
+    /// the built-in redactor in standard mode (see `redaction_mode`).
+    pub fn redactor(mut self, redactor: Arc<dyn Redactor>) -> Self {
+        self.redactor = Some(redactor);
+        self
+    }
+
+    /// Use the built-in redactor in this mode for the harness's span,
+    /// log, and metric pipelines. Defaults to standard. Ignored when
+    /// [`TestTelemetryBuilder::redactor`] sets an explicit redactor.
+    pub fn redaction_mode(mut self, mode: RedactionMode) -> Self {
+        self.redaction_mode = Some(mode);
         self
     }
 
@@ -155,7 +210,6 @@ impl TestTelemetryBuilder {
 /// [`TestTelemetry::metrics`] — before shutting down (see the module
 /// docs). Nothing is sent anywhere: there is no endpoint and no
 /// network involved.
-#[derive(Debug)]
 pub struct TestTelemetry {
     guard: Guard,
     #[cfg(feature = "traces")]
@@ -164,6 +218,27 @@ pub struct TestTelemetry {
     logs: InMemoryLogExporter,
     #[cfg(feature = "metrics")]
     metrics_exporter: InMemoryMetricExporter,
+    /// The redactor behind the log bridge (see `layers`); the span
+    /// and metric pipelines hold their own clones. Only present when
+    /// the `logs` feature is on.
+    #[cfg(feature = "logs")]
+    redactor: Arc<dyn Redactor>,
+}
+
+impl fmt::Debug for TestTelemetry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Manual impl: `Arc<dyn Redactor>` has no `Debug` (see the
+        // `TestTelemetryBuilder` impl above for why).
+        let mut debug = f.debug_struct("TestTelemetry");
+        debug.field("guard", &self.guard);
+        #[cfg(feature = "traces")]
+        debug.field("spans", &self.spans);
+        #[cfg(feature = "logs")]
+        debug.field("logs", &self.logs);
+        #[cfg(feature = "metrics")]
+        debug.field("metrics_exporter", &self.metrics_exporter);
+        debug.finish_non_exhaustive()
+    }
 }
 
 impl TestTelemetry {
@@ -214,20 +289,31 @@ impl TestTelemetry {
     fn build(builder: TestTelemetryBuilder) -> Result<Self> {
         #[cfg(any(feature = "traces", feature = "logs", feature = "metrics"))]
         let resource = Resource::builder().with_service_name(builder.service_name.clone()).build();
+        // An explicit redactor wins; otherwise the built-in one in
+        // the requested mode (standard by default) — the same
+        // resolution as `Config`'s builder.
+        #[cfg(any(feature = "traces", feature = "logs", feature = "metrics"))]
+        let redactor: Arc<dyn Redactor> = builder.redactor.clone().unwrap_or_else(|| {
+            Arc::new(BuiltInRedactor::new(
+                builder.redaction_mode.unwrap_or_default(),
+                Vec::<String>::new(),
+            ))
+        });
         #[cfg(feature = "traces")]
-        let (trace_provider, spans) = build_trace_provider(&resource, builder.deterministic_ids);
+        let (trace_provider, spans) =
+            providers::build_trace_provider(&resource, builder.deterministic_ids, &redactor);
         #[cfg(feature = "traces")]
         let trace_provider = Some(trace_provider);
         #[cfg(not(feature = "traces"))]
         let trace_provider = None;
         #[cfg(feature = "logs")]
-        let (log_provider, logs) = build_log_provider(&resource);
+        let (log_provider, logs) = providers::build_log_provider(&resource);
         #[cfg(feature = "logs")]
         let log_provider = Some(log_provider);
         #[cfg(not(feature = "logs"))]
         let log_provider = None;
         #[cfg(feature = "metrics")]
-        let (metrics, metrics_exporter) = build_metrics(&resource)?;
+        let (metrics, metrics_exporter) = providers::build_metrics(&resource, &redactor)?;
         Ok(Self {
             guard: Guard {
                 trace_provider,
@@ -249,6 +335,8 @@ impl TestTelemetry {
             logs,
             #[cfg(feature = "metrics")]
             metrics_exporter,
+            #[cfg(feature = "logs")]
+            redactor,
         })
     }
 
@@ -291,7 +379,14 @@ impl TestTelemetry {
         }
         #[cfg(feature = "logs")]
         if let Some(provider) = &self.guard.log_provider {
-            layers.push(Box::new(OpenTelemetryTracingBridge::new(provider)));
+            // The bridge is built over a redacting logger, so log
+            // fields and bodies are scrubbed as the record is built —
+            // before any processor or exporter sees them.
+            let redacting = crate::redaction::logger::RedactingLoggerProvider::new(
+                provider,
+                self.redactor.clone(),
+            );
+            layers.push(Box::new(OpenTelemetryTracingBridge::new(&redacting)));
         }
         layers
     }
@@ -470,73 +565,5 @@ impl TestTelemetry {
             .flat_map(ResourceMetrics::scope_metrics)
             .flat_map(ScopeMetrics::metrics)
             .any(|metric| metric.name() == name))
-    }
-}
-
-/// Build the tracer provider behind an in-memory span exporter.
-///
-/// Always samples: a test harness must capture everything.
-#[cfg(feature = "traces")]
-fn build_trace_provider(
-    resource: &Resource,
-    deterministic_ids: bool,
-) -> (SdkTracerProvider, InMemorySpanExporter) {
-    let exporter = InMemorySpanExporterBuilder::new().build();
-    let mut provider = SdkTracerProvider::builder()
-        .with_resource(resource.clone())
-        .with_sampler(Sampler::AlwaysOn)
-        .with_span_processor(BatchSpanProcessor::builder(exporter.clone()).build());
-    if deterministic_ids {
-        provider = provider.with_id_generator(SequentialIdGenerator::default());
-    }
-    (provider.build(), exporter)
-}
-
-/// Build the logger provider behind an in-memory log exporter.
-#[cfg(feature = "logs")]
-fn build_log_provider(resource: &Resource) -> (SdkLoggerProvider, InMemoryLogExporter) {
-    let exporter = InMemoryLogExporterBuilder::new().build();
-    let provider = SdkLoggerProvider::builder()
-        .with_resource(resource.clone())
-        .with_log_processor(BatchLogProcessor::builder(exporter.clone()).build())
-        .build();
-    (provider, exporter)
-}
-
-/// Build the metrics handle behind an in-memory metric exporter.
-///
-/// The periodic reader exports on flush: a `ManualReader` would not,
-/// because its `force_flush` is a no-op, so tests would have to call
-/// `collect` explicitly.
-#[cfg(feature = "metrics")]
-fn build_metrics(resource: &Resource) -> Result<(Metrics, InMemoryMetricExporter)> {
-    let exporter = InMemoryMetricExporterBuilder::new().build();
-    let provider =
-        crate::metrics::provider::provider_builder(resource.clone(), &MetricsConfig::default())?
-            .with_periodic_exporter(exporter.clone())
-            .build();
-    Ok((Metrics::from_provider(provider), exporter))
-}
-
-/// Sequential trace/span ID generator, for deterministic IDs in tests.
-///
-/// Two counters, one per ID kind, each counting up from 1. Separate
-/// counters keep trace IDs and span IDs in step with the number of
-/// spans created, instead of interleaving them.
-#[cfg(feature = "traces")]
-#[derive(Debug, Default)]
-struct SequentialIdGenerator {
-    next_trace_id: AtomicU64,
-    next_span_id: AtomicU64,
-}
-
-#[cfg(feature = "traces")]
-impl IdGenerator for SequentialIdGenerator {
-    fn new_trace_id(&self) -> TraceId {
-        TraceId::from(u128::from(self.next_trace_id.fetch_add(1, Ordering::Relaxed) + 1))
-    }
-
-    fn new_span_id(&self) -> SpanId {
-        SpanId::from(self.next_span_id.fetch_add(1, Ordering::Relaxed) + 1)
     }
 }

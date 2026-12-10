@@ -24,6 +24,16 @@ pub enum Error {
         /// Why the value was rejected.
         reason: String,
     },
+    /// A config file could not be loaded: names the file and why it was
+    /// rejected (unreadable, unparseable, an unset `${VAR}`, or an
+    /// unknown or invalid field).
+    #[error("invalid config file {path}: {reason}")]
+    ConfigFile {
+        /// Path of the config file that failed to load.
+        path: String,
+        /// Why the file was rejected.
+        reason: String,
+    },
     /// The OTLP exporter could not be built from the supplied configuration.
     #[error("failed to build exporter: {0}")]
     ExporterBuild(String),
@@ -43,6 +53,12 @@ impl Error {
     #[must_use]
     pub fn invalid_config(variable: &'static str, reason: impl Into<String>) -> Self {
         Self::InvalidConfig { variable, reason: reason.into() }
+    }
+
+    /// Create a config-file error naming the file and why it was rejected.
+    #[must_use]
+    pub fn config_file(path: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self::ConfigFile { path: path.into(), reason: reason.into() }
     }
 
     /// Create an exporter-build error.
@@ -77,6 +93,15 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "invalid config for OTEL_EXPORTER_OTLP_PROTOCOL: unknown protocol"
+        );
+    }
+
+    #[test]
+    fn config_file_displays_path_and_reason() {
+        let err = Error::config_file("spectro.toml", "unknown field `foo` at top level");
+        assert_eq!(
+            err.to_string(),
+            "invalid config file spectro.toml: unknown field `foo` at top level"
         );
     }
 

@@ -80,6 +80,16 @@ opentelemetry-semantic-conventions = { version = "=0.33.1" }
 # (1.80) fits spectro 1.85 floor; 0.8.x requires 1.86. Dev-only.
 criterion = { version = "=0.7.0" }
 
+# v1.1 (S1): TOML parsing for the config file loader
+# (`ConfigBuilder::from_file`). 0.9.8 is the latest 0.9 release; its MSRV
+# is 1.76, inside the 1.85 floor, and it is MIT OR Apache-2.0. Only the
+# `toml::Value` tree is used — the mapping to spectro's config types is
+# hand-written in `config/loader`, so no `serde_derive` is needed and a
+# bad field fails with a typed error naming the field. YAML is
+# deliberately not supported: `serde_yaml` would add a second parser
+# (and `unsafe-libyaml`) for the same subset.
+toml = "0.9"
+
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 nursery = { level = "warn", priority = -1 }  # newest lints; may churn across versions

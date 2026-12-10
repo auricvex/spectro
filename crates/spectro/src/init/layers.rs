@@ -14,6 +14,7 @@ use crate::config::level::resolve_format;
 use crate::config::{Config, Format};
 use crate::error::Result;
 use crate::filter::build_env_filter;
+use crate::redaction::format::RedactingFormatEvent;
 
 /// The always-present subscriber layers: when enabled, the console fmt
 /// layer, with the allow-list filter applied to it (Option A,
@@ -49,13 +50,29 @@ where
     // stdout: pretty for a human, JSON for a pipe or collector.
     let format = resolve_format(std::io::stdout().is_terminal(), config.output_format);
     let filter = build_env_filter(config);
+    // Every rendered line is scrubbed by the redactor before it is
+    // written, whatever the format — see `RedactingFormatEvent`.
+    let redactor = config.redactor.clone();
     match format {
-        Format::Pretty => Box::new(fmt::layer().pretty().with_writer(writer).with_filter(filter)),
-        Format::Compact => Box::new(fmt::layer().with_writer(writer).with_filter(filter)),
+        Format::Pretty => Box::new(
+            fmt::layer()
+                .event_format(RedactingFormatEvent::new(fmt::format().pretty(), redactor))
+                .with_writer(writer)
+                .with_filter(filter),
+        ),
+        Format::Compact => Box::new(
+            fmt::layer()
+                .event_format(RedactingFormatEvent::new(fmt::format().compact(), redactor))
+                .with_writer(writer)
+                .with_filter(filter),
+        ),
         Format::Json => Box::new(
             fmt::layer()
                 .json()
-                .event_format(JsonWithTraceIds { inner: fmt::format::json() })
+                .event_format(RedactingFormatEvent::new(
+                    JsonWithTraceIds { inner: fmt::format::json() },
+                    redactor,
+                ))
                 .with_writer(writer)
                 .with_filter(filter),
         ),
@@ -79,7 +96,10 @@ pub(crate) fn file_appender_layer(
 ) -> Result<Option<crate::file_appender::FileAppender>> {
     let Some(file_config) = &config.file_appender else { return Ok(None) };
     let appender = crate::file_appender::FileAppender::new(file_config)?;
-    let format = JsonWithTraceIds { inner: fmt::format::json() };
+    let format = RedactingFormatEvent::new(
+        JsonWithTraceIds { inner: fmt::format::json() },
+        config.redactor.clone(),
+    );
     // Same per-layer filter as the console layer (Option A,
     // docs/allow-crate-option.md): the file layer is gated by
     // `allow_crate` / `RUST_LOG` exactly like the console layer.
@@ -252,5 +272,57 @@ mod tests {
             text.contains("blocked without RUST_LOG, visible with it"),
             "RUST_LOG=trace lets the blocked crate through: {text}"
         );
+    }
+
+    #[test]
+    fn console_layer_redacts_secrets_in_json_and_pretty_lines() {
+        for format in [Format::Json, Format::Pretty] {
+            let config = Config::builder()
+                .service_name("layers-test")
+                .allow_crate("my_service")
+                .output_format(format)
+                .build()
+                .expect("config builds");
+            let writer = SharedWriter(Arc::new(Mutex::new(Vec::new())));
+            let layer = console_layer(&config, writer.clone());
+            let subscriber = tracing_subscriber::registry().with(layer);
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::info!(
+                    target: "my_service",
+                    password = "hunter2",
+                    user_email = "ade@example.com",
+                    "login for ade@example.com"
+                );
+            });
+            let text = captured_text(&writer);
+            assert!(!text.contains("hunter2"), "password must be redacted ({format:?}): {text}");
+            assert!(
+                !text.contains("ade@example.com"),
+                "email must be redacted ({format:?}): {text}"
+            );
+            assert!(text.contains("[redacted]"), "redaction must be visible ({format:?}): {text}");
+            assert!(text.contains("login for"), "the message itself stays ({format:?}): {text}");
+        }
+    }
+
+    #[test]
+    fn console_layer_with_redaction_off_passes_secrets_through() {
+        use crate::redaction::RedactionMode;
+
+        let config = Config::builder()
+            .service_name("layers-test")
+            .allow_crate("my_service")
+            .output_format(Format::Json)
+            .redaction_mode(RedactionMode::Off)
+            .build()
+            .expect("config builds");
+        let writer = SharedWriter(Arc::new(Mutex::new(Vec::new())));
+        let layer = console_layer(&config, writer.clone());
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: "my_service", password = "hunter2", "login");
+        });
+        let text = captured_text(&writer);
+        assert!(text.contains("hunter2"), "off mode passes values through: {text}");
     }
 }

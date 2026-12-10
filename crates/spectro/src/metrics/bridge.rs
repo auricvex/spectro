@@ -124,6 +124,18 @@ impl MetricsRecorder {
         let mut gauges = self.gauges.lock().unwrap_or_else(PoisonError::into_inner);
         gauges.entry(shared_key(key)).or_default().clone()
     }
+
+    /// Convert a `metrics` key's labels to OpenTelemetry attributes,
+    /// once at registration time; the bound handle reuses them for
+    /// every measurement. Labels are redacted with the handle's
+    /// redactor, so a secret label value never reaches the provider.
+    fn key_attributes(&self, key: &Key) -> Vec<KeyValue> {
+        let attributes: Vec<KeyValue> = key
+            .labels()
+            .map(|label| KeyValue::new(label.key().to_string(), label.value().to_string()))
+            .collect();
+        self.metrics.redacted_attributes(attributes)
+    }
 }
 
 impl Recorder for MetricsRecorder {
@@ -140,7 +152,7 @@ impl Recorder for MetricsRecorder {
     }
 
     fn register_counter(&self, key: &Key, _metadata: &Metadata<'_>) -> ::metrics::Counter {
-        let attributes = key_attributes(key);
+        let attributes = self.key_attributes(key);
         let (unit, description) = self.described(key.name());
         let mut builder = self.metrics.meter.u64_counter(key.name().to_string());
         if let Some(unit) = unit {
@@ -155,7 +167,7 @@ impl Recorder for MetricsRecorder {
     }
 
     fn register_gauge(&self, key: &Key, _metadata: &Metadata<'_>) -> ::metrics::Gauge {
-        let attributes = key_attributes(key);
+        let attributes = self.key_attributes(key);
         let (unit, description) = self.described(key.name());
         let mut builder = self.metrics.meter.f64_gauge(key.name().to_string());
         if let Some(unit) = unit {
@@ -170,7 +182,7 @@ impl Recorder for MetricsRecorder {
     }
 
     fn register_histogram(&self, key: &Key, _metadata: &Metadata<'_>) -> ::metrics::Histogram {
-        let attributes = key_attributes(key);
+        let attributes = self.key_attributes(key);
         let (unit, description) = self.described(key.name());
         let mut builder = self.metrics.meter.f64_histogram(key.name().to_string());
         if let Some(unit) = unit {
@@ -201,14 +213,6 @@ fn shared_key(key: &Key) -> SharedKey {
         key.labels().map(|label| (label.key().to_string(), label.value().to_string())).collect();
     labels.sort();
     (key.name().to_string(), labels)
-}
-
-/// Convert a `metrics` key's labels to OpenTelemetry attributes, once at
-/// registration time; the bound handle reuses them for every measurement.
-fn key_attributes(key: &Key) -> Vec<KeyValue> {
-    key.labels()
-        .map(|label| KeyValue::new(label.key().to_string(), label.value().to_string()))
-        .collect()
 }
 
 /// A `metrics` counter backed by a bound OpenTelemetry counter.

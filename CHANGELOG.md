@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Config file loader (#20): `ConfigBuilder::from_file` loads a TOML subset
+  of the OpenTelemetry declarative schema (resource, propagators,
+  per-signal processors/exporters, sampler) with `${VAR:-default}`
+  substitution. `SPECTRO_CONFIG_FILE` / `OTEL_CONFIG_FILE` pick up a file
+  automatically. Precedence: builder > file > env > defaults. Documented
+  as a subset, not spec parity; YAML is deliberately not supported.
+- Redaction built-ins (#22): `BuiltInRedactor` and `RedactionMode`
+  (`off` / `standard` / `strict`, default `standard`, via builder or
+  `SPECTRO_PII_REDACTION_MODE`) cover Authorization / Cookie / `x-api-key`
+  values, Bearer tokens, JWTs, API keys, AWS keys, email addresses, and
+  Luhn-checked card-like numbers, plus password / private-key / blob value
+  shapes. Applied pre-export and pre-local-log to span attributes, log
+  fields, and metric labels, with a builder-only field allowlist.
+- Rule-based sampler (#23): `SamplingRules` composes with the existing
+  samplers (ParentBased, ratio, custom hook) — drop by route or status
+  range, keep 100% of errors, keep slow spans. Experimental and clearly
+  non-spec; error detection is via error attributes / 5xx status, since
+  span status is set after sampling decides.
+
+### Fixed
 ## [0.1.0] - 2026-12-06
 
 First public release. Note: the crate was named `iris` during development and renamed to `spectro` before its first publish, because crates.io reserves the `iris` name. spectro is the successor to otel-rs: one call sets up

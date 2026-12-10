@@ -3,15 +3,17 @@
 //! Provides composable sub-configurations with builder patterns for
 //! fine-grained control over exporter, tracing, and metrics settings.
 //!
-//! Resolution order: **builder values > environment variables >
-//! hardcoded defaults**. Environment variables are read automatically
-//! and applied as defaults that builder methods can override; a bad
-//! env var value fails [`ConfigBuilder::build`] with an error naming
-//! the variable instead of being silently ignored.
-//!
-//! A config *file* loader is not built yet: it arrives in v1.1 (S1) as
-//! `ConfigBuilder::from_file`, slotting between environment variables
-//! and defaults in the precedence above, without changing `build()`.
+//! Resolution order: **builder values > file values > environment
+//! variables > hardcoded defaults**. Environment variables are read
+//! automatically and applied as defaults that builder methods can
+//! override; a bad env var value fails [`ConfigBuilder::build`] with an
+//! error naming the variable instead of being silently ignored. A config
+//! file loaded with [`ConfigBuilder::from_file`] — or named by
+//! `SPECTRO_CONFIG_FILE` / `OTEL_CONFIG_FILE` and picked up by `build`
+//! — sits between the builder and the env vars: it fills what the
+//! builder leaves unset and overrides env vars. The file is a TOML
+//! subset of the `OTel` declarative schema, documented on
+//! [`ConfigBuilder::from_file`]; it is a subset, not spec parity.
 
 pub(crate) mod batch;
 pub mod builder;
@@ -19,6 +21,7 @@ pub mod credentials;
 pub mod exporter;
 pub mod file;
 pub mod level;
+pub(crate) mod loader;
 pub mod prometheus;
 pub mod propagation;
 pub mod protocol;
@@ -26,6 +29,8 @@ pub(crate) mod resolve;
 pub mod sampling;
 pub mod signals;
 pub mod tls;
+
+use std::sync::Arc;
 
 pub use builder::ConfigBuilder;
 pub use credentials::{Credentials, TokenCallback};
@@ -35,7 +40,7 @@ pub use level::{Format, Level, resolve_format};
 pub use prometheus::{PrometheusConfig, PrometheusConfigBuilder};
 pub use propagation::Propagator;
 pub use protocol::Protocol;
-pub use sampling::{ParentBased, Sampling};
+pub use sampling::{ParentBased, Rule, Sampling, SamplingRules};
 pub use signals::{
     ExporterKind, LogsConfig, LogsConfigBuilder, MetricsConfig, MetricsConfigBuilder,
     TracingConfig, TracingConfigBuilder, View,
@@ -85,6 +90,11 @@ pub struct Config {
     /// `Some(config)` = also write JSON log lines to rolling files,
     /// `None` = console only. See [`FileAppenderConfig`].
     pub(crate) file_appender: Option<FileAppenderConfig>,
+    /// The redactor applied to span attributes, log fields, and metric
+    /// labels before export and before local output. Defaults to the
+    /// built-in redactor in `Standard` mode; see
+    /// [`ConfigBuilder::redactor`].
+    pub(crate) redactor: Arc<dyn crate::redaction::Redactor>,
 }
 
 impl Default for Config {
@@ -108,6 +118,7 @@ impl Default for Config {
             custom_filters: Vec::new(),
             custom_attributes: Vec::new(),
             file_appender: None,
+            redactor: crate::redaction::default_redactor(),
         }
     }
 }

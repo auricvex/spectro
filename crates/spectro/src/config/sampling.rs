@@ -6,6 +6,10 @@ use opentelemetry::trace::{Link, SpanKind, TraceId};
 use opentelemetry::{Context, KeyValue};
 use opentelemetry_sdk::trace::{SamplingResult, ShouldSample};
 
+mod rules;
+
+pub use rules::{Rule, SamplingRules};
+
 /// Sampling strategy for traces.
 ///
 /// Non-exhaustive: new strategies may be added in a minor release, so

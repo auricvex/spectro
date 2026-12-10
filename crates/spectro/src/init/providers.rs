@@ -86,7 +86,15 @@ pub(crate) fn build_log_provider(
         _ => None,
     };
     if let Some(provider) = &provider {
-        layers.push(Box::new(OpenTelemetryTracingBridge::new(provider)));
+        // The bridge is built over a redacting logger, so log fields
+        // and bodies are scrubbed as the record is built — before any
+        // processor or exporter sees them. The upstream bridge itself
+        // is untouched (see `crate::redaction::logger`).
+        let redacting = crate::redaction::logger::RedactingLoggerProvider::new(
+            provider,
+            config.redactor.clone(),
+        );
+        layers.push(Box::new(OpenTelemetryTracingBridge::new(&redacting)));
     }
     Ok(provider)
 }

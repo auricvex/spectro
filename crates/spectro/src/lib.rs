@@ -57,11 +57,12 @@
 //!
 //! # Configuration
 //!
-//! Precedence is builder > environment variables > defaults. The builder
-//! takes a [`Config`], the environment takes the standard `OTEL_*`
+//! Precedence is builder > config file > environment variables >
+//! defaults. The builder takes a [`Config`], the file is a TOML subset
+//! of the `OTel` declarative schema loaded with
+//! [`ConfigBuilder::from_file`] (or named by `SPECTRO_CONFIG_FILE` /
+//! `OTEL_CONFIG_FILE`), the environment takes the standard `OTEL_*`
 //! variables, and the defaults are all three signals over OTLP/HTTP+protobuf.
-//! A config file loader arrives in v1.1 (S1) as
-//! `ConfigBuilder::from_file`, slotting between env vars and defaults.
 //!
 //! `allow_crate` / `allow_crates` filter console and file output: only
 //! the named crates' logs are written, at the configured level.
@@ -78,7 +79,9 @@
 //! propagation (`OTEL_PROPAGATORS`, default `tracecontext,baggage`),
 //! batching (`OTEL_BSP_*`, `OTEL_BLRP_*`), metrics
 //! (`OTEL_METRIC_EXPORT_INTERVAL`), and span limits (`OTEL_SPAN_*_LIMIT`,
-//! `OTEL_ATTRIBUTE_COUNT_LIMIT`). A bad value in a variable spectro reads
+//! `OTEL_ATTRIBUTE_COUNT_LIMIT`). Redaction is the one spectro-specific
+//! variable: `SPECTRO_PII_REDACTION_MODE` (`off` / `standard` / `strict`,
+//! default `standard`). A bad value in a variable spectro reads
 //! fails `build()`/`init()` with a typed error naming the variable —
 //! never a panic, never a silent fallback. Six spec variables cannot
 //! be honoured, because SDK 0.33 exposes no way to apply them — split
@@ -147,8 +150,23 @@
 //! `lib.rs` is a facade: docs plus re-exports. The real code lives in one
 //! module per concern (`config`, `env`, `transport`, `tracing`, `metrics`,
 //! `logs`, `span`, `filter`, `macros`, `redaction`, `guard`, `init`,
-//! `propagate`, `console`, `file_appender`, `prometheus`, `semconv`, `test`),
-//! and a crate is only split out when a trigger fires (see `AGENTS.md` §9).
+//!
+//! # Redaction
+//!
+//! Span attributes, log fields, and metric labels are redacted before
+//! export and before local output with the built-in redactor
+//! ([`BuiltInRedactor`], [`RedactionMode`]): sensitive-named fields
+//! (`password`, `Authorization`, `x-api-key`, …) and secret-shaped
+//! values (`Bearer <redacted>`, JWTs, API keys, AWS keys, emails, Luhn-checked
+//! card numbers, PEM blocks, blobs) are replaced with `[redacted]`.
+//! Configure it with
+//! [`ConfigBuilder::redaction_mode`](crate::config::ConfigBuilder::redaction_mode),
+//! [`ConfigBuilder::allow_field`](crate::config::ConfigBuilder::allow_field),
+//! [`ConfigBuilder::redactor`](crate::config::ConfigBuilder::redactor),
+//! or the `SPECTRO_PII_REDACTION_MODE` environment variable
+//! (`off` / `standard` / `strict`, default `standard`). Bring your own
+//! rules by implementing [`Redactor`] and passing it to
+//! [`ConfigBuilder::redactor`](crate::config::ConfigBuilder::redactor).
 
 pub mod config;
 pub(crate) mod console;
@@ -190,8 +208,8 @@ pub use config::{
     Compression, Config, ConfigBuilder, Credentials, Exporter, ExporterBuilder, ExporterKind,
     FileAppenderConfig, FileAppenderConfigBuilder, Format, Level, LogsConfig, LogsConfigBuilder,
     MetricsConfig, MetricsConfigBuilder, ParentBased, PrometheusConfig, PrometheusConfigBuilder,
-    Propagator, Protocol, RetryPolicy, Rotation, Sampling, TlsConfig, TokenCallback, TracingConfig,
-    TracingConfigBuilder, View, resolve_format,
+    Propagator, Protocol, RetryPolicy, Rotation, Rule, Sampling, SamplingRules, TlsConfig,
+    TokenCallback, TracingConfig, TracingConfigBuilder, View, resolve_format,
 };
 pub use error::{Error, Result};
 pub use file_appender::FileAppender;
@@ -213,7 +231,7 @@ pub use opentelemetry_sdk::metrics::{Aggregation, InstrumentKind};
 pub use opentelemetry_sdk::trace::{SamplingDecision, SamplingResult, ShouldSample};
 #[cfg(all(feature = "metrics", feature = "prometheus"))]
 pub use prometheus::{Listener, ScrapeResponse, Scraper};
-pub use redaction::Redactor;
+pub use redaction::{BuiltInRedactor, RedactionMode, Redactor};
 #[cfg(feature = "metrics")]
 pub use semconv::record_http_server_exchange;
 pub use semconv::{HttpServerExchange, http_server_span};

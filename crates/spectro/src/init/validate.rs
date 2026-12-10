@@ -33,10 +33,12 @@ pub(crate) fn check_signal_features(tracing: bool, logs: bool, metrics: bool) ->
     Ok(())
 }
 
-/// Reject out-of-range sampling ratios anywhere in the sampling tree.
+/// Reject out-of-range sampling ratios anywhere in the sampling tree,
+/// and invalid sampling rules.
 pub(crate) fn validate_sampling(config: &Config) -> Result<()> {
     if let Some(tracing) = &config.tracing {
         validate_sampling_value(&tracing.sampling)?;
+        tracing.sampling_rules.validate()?;
     }
     Ok(())
 }

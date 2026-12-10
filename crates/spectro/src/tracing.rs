@@ -22,12 +22,25 @@ use crate::error::{Error, Result};
 ///
 /// A custom sampler (see
 /// [`TracingConfigBuilder::custom_sampler`](crate::config::TracingConfigBuilder::custom_sampler))
-/// takes precedence over the [`Sampling`] strategy.
-pub(crate) fn sampler_from(tracing: &TracingConfig) -> Box<dyn ShouldSample> {
-    if let Some(custom) = &tracing.custom_sampler {
-        return Box::new(custom.clone());
-    }
-    sampler_value_from(&tracing.sampling)
+/// takes precedence over the [`Sampling`] strategy. Rule-based sampling
+/// (see
+/// [`TracingConfigBuilder::sampling_rules`](crate::config::TracingConfigBuilder::sampling_rules))
+/// wraps whichever sampler wins here: drop rules win over it, the error
+/// rule keeps error spans whatever it says, and other keep rules defer
+/// to it.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidConfig`] when a configured sampling rule is
+/// invalid.
+pub(crate) fn sampler_from(tracing: &TracingConfig) -> Result<Box<dyn ShouldSample>> {
+    tracing.sampling_rules.validate()?;
+    let inner = if let Some(custom) = &tracing.custom_sampler {
+        Box::new(custom.clone())
+    } else {
+        sampler_value_from(&tracing.sampling)
+    };
+    Ok(tracing.sampling_rules.wrap(inner))
 }
 
 /// Translate a [`Sampling`] strategy into an SDK sampler.
@@ -104,11 +117,11 @@ fn batch_config(settings: &BatchSettings) -> opentelemetry_sdk::trace::BatchConf
 
 /// Shared provider setup: resource, sampler, and span limits. The caller
 /// adds the span processor (batch exporter, or none for console output).
-fn base_provider(resource: &Resource, tracing: &TracingConfig) -> TracerProviderBuilder {
-    SdkTracerProvider::builder()
+fn base_provider(resource: &Resource, tracing: &TracingConfig) -> Result<TracerProviderBuilder> {
+    Ok(SdkTracerProvider::builder()
         .with_resource(resource.clone())
-        .with_sampler(sampler_from(tracing))
-        .with_span_limits(sdk_span_limits(&tracing.span_limits))
+        .with_sampler(sampler_from(tracing)?)
+        .with_span_limits(sdk_span_limits(&tracing.span_limits)))
 }
 
 /// Build the SDK tracer provider for the given configuration.
@@ -150,7 +163,13 @@ pub(crate) fn build_tracer_provider(
         let processor = BatchSpanProcessor::builder(span_exporter)
             .with_batch_config(batch_config(&tracing.batch))
             .build();
-        Ok(base_provider(resource, tracing).with_span_processor(processor).build())
+        // Redact span attributes (and event/link attributes) on span
+        // end, before the batch processor exports them.
+        let processor = crate::redaction::processors::RedactingSpanProcessor::new(
+            processor,
+            config.redactor.clone(),
+        );
+        Ok(base_provider(resource, tracing)?.with_span_processor(processor).build())
     }
 }
 
@@ -271,7 +290,7 @@ mod tests {
             .sampling(Sampling::AlwaysOn)
             .custom_sampler(Box::new(NeverSampler))
             .build();
-        let sampler = sampler_from(&tracing);
+        let sampler = sampler_from(&tracing).expect("test tracing config must be valid");
         assert_eq!(decide(&*sampler, None), SamplingDecision::Drop);
     }
 

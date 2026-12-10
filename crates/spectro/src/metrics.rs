@@ -121,16 +121,25 @@ use crate::config::{Config, ExporterKind, MetricsConfig};
 use crate::error::{Error, Result};
 #[cfg(feature = "prometheus")]
 use crate::prometheus::Scraper;
+use crate::redaction::{Redactor, redact_attributes};
 
 /// Metrics provider handle.
 ///
 /// Holds the underlying [`SdkMeterProvider`] and a default [`Meter`] in
 /// the `spectro` scope. Cloning is cheap: the provider is `Arc`-wrapped and
 /// the meter is itself a cheap handle.
+///
+/// Label values recorded through this handle's `bound_*` constructors
+/// and the [`MetricsRecorder`] bridge are redacted with the configured
+/// redactor before they reach the provider. Instruments built directly
+/// from [`Metrics::meter`] are raw `OTel` instruments: redact their
+/// labels yourself with [`Metrics::redacted_attributes`].
 #[derive(Clone)]
 pub struct Metrics {
     provider: Arc<SdkMeterProvider>,
     meter: Meter,
+    /// The redactor applied to bound-instrument labels and bridge labels.
+    redactor: Arc<dyn Redactor>,
     /// The scrape renderer, present only for the Prometheus kind.
     #[cfg(feature = "prometheus")]
     scraper: Option<Scraper>,
@@ -191,12 +200,13 @@ impl Metrics {
                 Ok(Self {
                     provider: Arc::new(provider),
                     meter,
+                    redactor: config.redactor.clone(),
                     #[cfg(feature = "prometheus")]
                     scraper: None,
                 })
             }
             #[cfg(feature = "prometheus")]
-            ExporterKind::Prometheus => Self::new_prometheus(metrics_config, resource),
+            ExporterKind::Prometheus => Self::new_prometheus(config, metrics_config, resource),
             #[cfg(not(feature = "prometheus"))]
             ExporterKind::Prometheus => Err(Error::invalid_config(
                 "metrics",
@@ -213,11 +223,20 @@ impl Metrics {
     /// registry, so [`Self::scraper`] renders the same measurements the
     /// provider collects.
     #[cfg(feature = "prometheus")]
-    fn new_prometheus(metrics_config: &MetricsConfig, resource: Resource) -> Result<Self> {
+    fn new_prometheus(
+        config: &Config,
+        metrics_config: &MetricsConfig,
+        resource: Resource,
+    ) -> Result<Self> {
         let (exporter, scraper) = crate::prometheus::build_exporter()?;
         let provider = provider_builder(resource, metrics_config)?.with_reader(exporter).build();
         let meter = provider.meter("spectro");
-        Ok(Self { provider: Arc::new(provider), meter, scraper: Some(scraper) })
+        Ok(Self {
+            provider: Arc::new(provider),
+            meter,
+            redactor: config.redactor.clone(),
+            scraper: Some(scraper),
+        })
     }
 
     /// Build a metrics handle that exports over OTLP.
@@ -243,6 +262,7 @@ impl Metrics {
             Ok(Self {
                 provider: Arc::new(provider),
                 meter,
+                redactor: config.redactor.clone(),
                 #[cfg(feature = "prometheus")]
                 scraper: None,
             })
@@ -261,14 +281,56 @@ impl Metrics {
     /// Build a handle from an already-built provider (tests and the
     /// `test`-feature `TestTelemetry` harness only).
     #[cfg(any(test, feature = "test"))]
-    pub(crate) fn from_provider(provider: SdkMeterProvider) -> Self {
+    pub(crate) fn from_provider(provider: SdkMeterProvider, redactor: Arc<dyn Redactor>) -> Self {
         let meter = provider.meter("spectro");
         Self {
             provider: Arc::new(provider),
             meter,
+            redactor,
             #[cfg(feature = "prometheus")]
             scraper: None,
         }
+    }
+
+    /// Redact attribute values with this handle's redactor, keeping the
+    /// keys and the order.
+    ///
+    /// Use this for labels on instruments built directly from
+    /// [`Metrics::meter`]: those are raw `OTel` instruments, so their
+    /// labels are recorded exactly as given unless redacted first.
+    /// The `bound_*` constructors and the [`MetricsRecorder`] bridge
+    /// already call this for you.
+    ///
+    /// The argument is taken by value on purpose: the `bound_*`
+    /// constructors (v1.0 public API) take their attribute set as a
+    /// `Vec<KeyValue>` and move it through here, so a slice parameter
+    /// would only push a borrow into every one of those signatures.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use opentelemetry::KeyValue;
+    /// use spectro::{Config, ExporterKind, MetricsConfig};
+    ///
+    /// let mut guard = Config::builder()
+    ///     .service_name("doc-example")
+    ///     .metrics(MetricsConfig::builder().exporter_kind(ExporterKind::Console).build())
+    ///     .init()?;
+    /// if let Some(metrics) = guard.metrics() {
+    ///     let labels = metrics.redacted_attributes(vec![
+    ///         KeyValue::new("user.email", "ade@example.com"),
+    ///         KeyValue::new("http.route", "/users/{id}"),
+    ///     ]);
+    ///     assert_eq!(labels[0].value.as_str().as_ref(), "[redacted]");
+    ///     assert_eq!(labels[1].value.as_str().as_ref(), "/users/{id}");
+    /// }
+    /// guard.shutdown()?;
+    /// # Ok::<(), spectro::Error>(())
+    /// ```
+    #[must_use]
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn redacted_attributes(&self, attributes: Vec<KeyValue>) -> Vec<KeyValue> {
+        redact_attributes(&*self.redactor, &attributes)
     }
 
     /// Returns a meter with the given instrumentation scope name.
@@ -459,7 +521,7 @@ impl Metrics {
     /// once, at bind time; every [`Bound::add`] reuses them.
     #[must_use]
     pub fn bound_counter(&self, name: &'static str, attrs: Vec<KeyValue>) -> Bound<Counter<u64>> {
-        Bound::new(self.counter(name), attrs)
+        Bound::new(self.counter(name), self.redacted_attributes(attrs))
     }
 
     /// Binds an `f64` counter to a fixed attribute set, for hot paths.
@@ -469,7 +531,7 @@ impl Metrics {
         name: &'static str,
         attrs: Vec<KeyValue>,
     ) -> Bound<Counter<f64>> {
-        Bound::new(self.f64_counter(name), attrs)
+        Bound::new(self.f64_counter(name), self.redacted_attributes(attrs))
     }
 
     /// Binds an `f64` histogram to a fixed attribute set, for hot paths.
@@ -479,19 +541,19 @@ impl Metrics {
         name: &'static str,
         attrs: Vec<KeyValue>,
     ) -> Bound<Histogram<f64>> {
-        Bound::new(self.histogram(name), attrs)
+        Bound::new(self.histogram(name), self.redacted_attributes(attrs))
     }
 
     /// Binds a `u64` gauge to a fixed attribute set, for hot paths.
     #[must_use]
     pub fn bound_gauge(&self, name: &'static str, attrs: Vec<KeyValue>) -> Bound<Gauge<u64>> {
-        Bound::new(self.gauge(name), attrs)
+        Bound::new(self.gauge(name), self.redacted_attributes(attrs))
     }
 
     /// Binds an `f64` gauge to a fixed attribute set, for hot paths.
     #[must_use]
     pub fn bound_f64_gauge(&self, name: &'static str, attrs: Vec<KeyValue>) -> Bound<Gauge<f64>> {
-        Bound::new(self.f64_gauge(name), attrs)
+        Bound::new(self.f64_gauge(name), self.redacted_attributes(attrs))
     }
 
     /// Binds an `i64` up-down counter to a fixed attribute set, for hot
@@ -502,7 +564,7 @@ impl Metrics {
         name: &'static str,
         attrs: Vec<KeyValue>,
     ) -> Bound<UpDownCounter<i64>> {
-        Bound::new(self.up_down_counter(name), attrs)
+        Bound::new(self.up_down_counter(name), self.redacted_attributes(attrs))
     }
 
     /// Binds an `f64` up-down counter to a fixed attribute set, for hot
@@ -513,7 +575,7 @@ impl Metrics {
         name: &'static str,
         attrs: Vec<KeyValue>,
     ) -> Bound<UpDownCounter<f64>> {
-        Bound::new(self.f64_up_down_counter(name), attrs)
+        Bound::new(self.f64_up_down_counter(name), self.redacted_attributes(attrs))
     }
 
     /// Install the `metrics`-crate recorder bridge as the process-global
@@ -568,7 +630,9 @@ impl Metrics {
 /// for every measurement.
 ///
 /// Build one with [`Bound::new`], or with the [`Metrics::bound_counter`]
-/// family for the common kinds.
+/// family for the common kinds. The `bound_*` constructors redact the
+/// attributes with the handle's redactor at bind time;
+/// [`Bound::new`] does not — it uses the attributes exactly as given.
 #[derive(Clone)]
 pub struct Bound<I> {
     instrument: I,
@@ -577,6 +641,11 @@ pub struct Bound<I> {
 
 impl<I> Bound<I> {
     /// Bind an instrument to a fixed attribute set.
+    ///
+    /// The attributes are used exactly as given — they are *not*
+    /// redacted here. Prefer the [`Metrics::bound_counter`] family,
+    /// which redacts at bind time, or redact first with
+    /// [`Metrics::redacted_attributes`].
     #[must_use]
     pub fn new(instrument: I, attributes: Vec<KeyValue>) -> Self {
         Self { instrument, attributes }

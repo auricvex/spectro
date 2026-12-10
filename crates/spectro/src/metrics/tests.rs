@@ -26,7 +26,7 @@ fn test_metrics(config: &MetricsConfig) -> (Metrics, InMemoryMetricExporter) {
         .expect("test provider builds")
         .with_periodic_exporter(exporter.clone())
         .build();
-    (Metrics::from_provider(provider), exporter)
+    (Metrics::from_provider(provider, crate::redaction::default_redactor()), exporter)
 }
 
 /// Flush and return everything the exporter collected.
