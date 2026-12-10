@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
 ### Added
 
 - Config file loader (#20): `ConfigBuilder::from_file` loads a TOML subset
@@ -216,5 +218,6 @@ Behaviour changes relative to otel-rs that existing users will notice:
   OTLP/JSON-lines export (v1.1); no framework middleware yet (axum/tower,
   v1.1); no native Jaeger/Zipkin exporters (both accept OTLP).
 
-[Unreleased]: https://github.com/auricvex/spectro/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/auricvex/spectro/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/auricvex/spectro/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/auricvex/spectro/releases/tag/v0.1.0

@@ -16,7 +16,7 @@ full `OTEL_*` env support, spec sampling and propagation, resource
 detection, visible export errors, and a shutdown that never loses the
 final batch or deadlocks.
 
-- **Version:** 0.1.0 (first release; pre-1.0, matching upstream)
+- **Version:** 0.2.0 (second release; pre-1.0, matching upstream)
 - **MSRV:** Rust 1.85+
 - **Crate:** [crates.io/crates/spectro](https://crates.io/crates/spectro)
 - **Docs:** [docs.rs/spectro](https://docs.rs/spectro)
@@ -32,7 +32,7 @@ or in `Cargo.toml`:
 
 ```toml
 [dependencies]
-spectro = "0.1"
+spectro = "0.2"
 ```
 
 ## Quickstart
