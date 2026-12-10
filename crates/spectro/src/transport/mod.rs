@@ -15,23 +15,41 @@
 //! to, and the signal modules fail fast with a typed error instead of
 //! referencing this module.
 
+#[cfg(any(feature = "otlp-http", feature = "otlp-json", feature = "otlp-grpc"))]
 mod builders;
-#[cfg(any(feature = "otlp-http", feature = "otlp-json"))]
+#[cfg(any(feature = "otlp-http", feature = "otlp-json", feature = "relay"))]
 mod http_client;
 #[cfg(test)]
 mod tests;
 
-#[cfg(feature = "logs")]
+#[cfg(all(
+    feature = "logs",
+    any(feature = "otlp-http", feature = "otlp-json", feature = "otlp-grpc")
+))]
 pub(crate) use builders::build_log_exporter;
-#[cfg(feature = "metrics")]
+#[cfg(all(
+    feature = "metrics",
+    any(feature = "otlp-http", feature = "otlp-json", feature = "otlp-grpc")
+))]
 pub(crate) use builders::build_metric_exporter;
-#[cfg(feature = "traces")]
+#[cfg(all(
+    feature = "traces",
+    any(feature = "otlp-http", feature = "otlp-json", feature = "otlp-grpc")
+))]
 pub(crate) use builders::build_span_exporter;
+#[cfg(feature = "relay")]
+pub(crate) use http_client::build_async_reqwest_client;
 #[cfg(any(feature = "otlp-http", feature = "otlp-json"))]
 pub(crate) use http_client::build_http_client;
+// Only the relay imports this through `transport`: the SDK builder
+// calls it directly inside `http_client`, so without the relay the
+// re-export is unused.
+#[cfg(feature = "relay")]
+pub(crate) use http_client::check_tls_endpoint;
 
 #[cfg(any(feature = "otlp-http", feature = "otlp-json", feature = "otlp-grpc"))]
 use crate::config::RetryPolicy;
+#[cfg(any(feature = "otlp-http", feature = "otlp-json", feature = "otlp-grpc"))]
 use crate::config::{Compression, Credentials};
 #[cfg(feature = "otlp-grpc")]
 use crate::config::{TlsConfig, TokenCallback};
@@ -59,8 +77,8 @@ fn require_tokio_runtime() -> Result<()> {
 /// The SDK uses the endpoint verbatim, so the `/v1/<signal>` suffix must be
 /// added here. A trailing slash on the endpoint is removed first, so the
 /// result never contains a double slash.
-#[cfg(any(feature = "otlp-http", feature = "otlp-json"))]
-fn http_endpoint(endpoint: &str, signal: &str) -> String {
+#[cfg(any(feature = "otlp-http", feature = "otlp-json", feature = "relay"))]
+pub(crate) fn http_endpoint(endpoint: &str, signal: &str) -> String {
     format!("{}/v1/{signal}", endpoint.trim_end_matches('/'))
 }
 

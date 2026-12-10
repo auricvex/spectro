@@ -153,7 +153,16 @@
 //! listener). `test` adds the `TestTelemetry` harness for asserting on emitted
 //! spans, logs, and metrics in downstream tests. `tower` adds the
 //! tower/axum HTTP server + client middleware (implies `traces` and
-//! `metrics`). `--no-default-features` still builds. Redaction has no
+//! `metrics`). `relay` adds the OTLP relay (`spectro::relay`): a tower
+//! `Service` that accepts OTLP/HTTP protobuf traces and logs from
+//! untrusted clients, authenticates them through a host-provided
+//! [`Authenticator`], enforces per-identity
+//! limits, stamps the authenticated identity, redacts, and forwards
+//! upstream. Authentication is mandatory; there is no anonymous mode.
+//! It implies `tower` (and therefore `traces` and `metrics`) and
+//! `tokio`, but the relay module itself never touches the SDK trace/log
+//! providers, so `--no-default-features --features relay` still builds.
+//! `--no-default-features` still builds. Redaction has no
 //! feature flag: the [`Redactor`] trait shipped ungated in v1.0, and
 //! the built-ins ship the same way in v1.1 (gating the module now
 //! would break the v1.0 import path) — there is no new dependency and
@@ -171,7 +180,7 @@
 //!
 //! `lib.rs` is a facade: docs plus re-exports. The real code lives in one
 //! module per concern (`config`, `env`, `transport`, `tracing`, `metrics`,
-//! `logs`, `span`, `filter`, `macros`, `redaction`, `guard`, `init`,
+//! `logs`, `span`, `filter`, `macros`, `redaction`, `relay`, `guard`, `init`,
 //! `diagnostics`, `propagate`, `console`, `file_appender`, `prometheus`,
 //! `semconv`, `test`, `tower`), and a crate is only split out when a
 //! trigger fires (see `AGENTS.md` §9).
@@ -214,6 +223,8 @@ pub mod metrics;
 #[cfg(all(feature = "metrics", feature = "prometheus"))]
 pub mod prometheus;
 pub mod redaction;
+#[cfg(feature = "relay")]
+pub mod relay;
 pub mod semconv;
 #[cfg(feature = "traces")]
 pub mod span;
@@ -224,7 +235,7 @@ pub mod tower;
 #[cfg(feature = "traces")]
 pub(crate) mod tracing;
 #[cfg(all(
-    any(feature = "otlp-http", feature = "otlp-grpc", feature = "otlp-json"),
+    any(feature = "otlp-http", feature = "otlp-grpc", feature = "otlp-json", feature = "relay"),
     any(feature = "traces", feature = "logs", feature = "metrics"),
 ))]
 pub(crate) mod transport;
@@ -261,6 +272,11 @@ pub use opentelemetry_sdk::trace::{SamplingDecision, SamplingResult, ShouldSampl
 #[cfg(all(feature = "metrics", feature = "prometheus"))]
 pub use prometheus::{Listener, ScrapeResponse, Scraper};
 pub use redaction::{BuiltInRedactor, RedactionMode, Redactor};
+#[cfg(feature = "relay")]
+pub use relay::{
+    AuthError, Authenticator, Identity, InMemoryLimitStore, LimitStore, Limits, RelayBuilder,
+    RelayRequest, RelayService, RelayStats,
+};
 #[cfg(feature = "metrics")]
 pub use semconv::record_http_server_exchange;
 pub use semconv::{HttpServerExchange, http_server_span};

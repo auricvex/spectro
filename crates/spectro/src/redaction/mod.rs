@@ -76,7 +76,7 @@ pub(crate) mod builtin;
 pub(crate) mod format;
 #[cfg(feature = "logs")]
 pub(crate) mod logger;
-mod patterns;
+pub(crate) mod patterns;
 #[cfg(feature = "traces")]
 pub(crate) mod processors;
 pub(crate) mod scrub;
@@ -201,7 +201,7 @@ pub(crate) fn redact_any_value(redactor: &dyn Redactor, field: &str, value: &Any
 
 /// Whether `number` looks like a card number: 13–19 decimal digits that
 /// pass the Luhn check.
-fn is_card_number(number: i64) -> bool {
+pub(crate) fn is_card_number(number: i64) -> bool {
     number > 0 && patterns::luhn_valid(&number.to_string())
 }
 

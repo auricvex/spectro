@@ -74,6 +74,7 @@
 //!
 //! let mut guard = Config::builder()
 //!     .service_name("doc-example")
+//!     .disable_logging()
 //!     .metrics(
 //!         MetricsConfig::builder()
 //!             .exporter_kind(ExporterKind::Console)
@@ -314,6 +315,7 @@ impl Metrics {
     ///
     /// let mut guard = Config::builder()
     ///     .service_name("doc-example")
+    ///     .disable_logging()
     ///     .metrics(MetricsConfig::builder().exporter_kind(ExporterKind::Console).build())
     ///     .init()?;
     /// if let Some(metrics) = guard.metrics() {

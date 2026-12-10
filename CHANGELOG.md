@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- OTLP relay (`relay` feature, off by default): a tower `Service`
+  that accepts OTLP/HTTP protobuf traces and logs from untrusted
+  clients, authenticates them through a host-provided
+  `Authenticator`, enforces per-identity limits, stamps the
+  authenticated identity onto resources, redacts with the built-in
+  redactor, and forwards upstream over OTLP/HTTP+protobuf. Built
+  so a mobile app can send telemetry without holding the backend
+  token. Authentication is mandatory; there is no anonymous mode.
+  Metrics and OTLP/JSON inbound are out of scope for this release.
+  Gzip-compressed inbound bodies are accepted.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

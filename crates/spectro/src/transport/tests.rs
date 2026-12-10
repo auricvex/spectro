@@ -36,7 +36,10 @@ fn metric_exporter_builds_without_connecting() {
 }
 
 #[test]
-#[cfg(feature = "traces")]
+#[cfg(all(
+    feature = "traces",
+    any(feature = "otlp-http", feature = "otlp-json", feature = "otlp-grpc")
+))]
 fn span_exporter_without_endpoint_is_an_error() {
     let config = Exporter::builder().build();
     assert!(build_span_exporter(&config).is_err());
@@ -109,14 +112,20 @@ fn span_exporter_builds_with_gzip_grpc() {
 }
 
 #[test]
-#[cfg(feature = "logs")]
+#[cfg(all(
+    feature = "logs",
+    any(feature = "otlp-http", feature = "otlp-json", feature = "otlp-grpc")
+))]
 fn log_exporter_without_endpoint_is_an_error() {
     let config = Exporter::builder().build();
     assert!(build_log_exporter(&config).is_err());
 }
 
 #[test]
-#[cfg(feature = "metrics")]
+#[cfg(all(
+    feature = "metrics",
+    any(feature = "otlp-http", feature = "otlp-json", feature = "otlp-grpc")
+))]
 fn metric_exporter_without_endpoint_is_an_error() {
     let config = Exporter::builder().build();
     assert!(build_metric_exporter(&config).is_err());

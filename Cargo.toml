@@ -90,6 +90,25 @@ criterion = { version = "=0.7.0" }
 tower = { version = "0.5", default-features = false }
 http = "1"
 axum = { version = "0.8", default-features = false, features = ["matched-path"] }
+# 0.3.0 (relay, #40): OTLP relay — a tower `Service` accepting OTLP/HTTP
+# protobuf traces and logs from untrusted clients. `opentelemetry-proto`
+# 0.33.1 (Apache-2.0, MSRV 1.75) supplies the OTLP message types, with
+# `default-features = false` and only `gen-tonic-messages`, `trace`,
+# `logs` enabled; `prost` 0.14.6 (Apache-2.0) encodes/decodes them and is
+# pinned exactly because its `rust-version` is 1.85, the MSRV floor.
+# `http-body` 1 / `http-body-util` 0.1 (MIT OR Apache-2.0) are the
+# generic request-body bound and response bodies; `bytes` 1 is the
+# body frame type; `flate2` 1 gzips upstream bodies when the exporter's
+# compression is `Gzip` (spec §2.2 lists no gzip dep, yet §4 step 12
+# requires gzipping — the dep is added here, not in the spec table).
+# All five were already in `Cargo.lock` via opentelemetry-otlp / axum /
+# hyper, so no new transitive crates and no lockfile change.
+opentelemetry-proto = { version = "=0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "logs"] }
+prost = "=0.14.6"
+http-body = "1"
+http-body-util = "0.1"
+bytes = "1"
+flate2 = "1"
 
 # v1.1 (S1): TOML parsing for the config file loader
 # (`ConfigBuilder::from_file`). 0.9.8 is the latest 0.9 release; its MSRV

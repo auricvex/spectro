@@ -107,8 +107,11 @@ once spectro 0.1.0 ships, so existing builds keep working.
 | `tokio` | no | `shutdown_async`, gRPC runtime support |
 | `test` | no | `TestTelemetry` harness: in-memory span/log/metric capture for downstream tests |
 | `tower` | no | tower/axum HTTP server + client middleware (implies `traces` + `metrics`) |
+| `relay` | no | OTLP relay: tower `Service` accepting OTLP/HTTP protobuf traces and logs from untrusted clients (implies `tower` + `tokio`) |
 
 `--no-default-features` still builds.
+
+Authentication is mandatory for the relay: `RelayService::builder()` fails without an `Authenticator`, and there is no anonymous mode. Limits are on by default (`Limits::default()`): 1 MiB max body, 2,000 spans/logs per request, 60 requests/minute sustained with a 120-request burst, 10 MiB per device per rolling 24 h.
 
 ## Configuration
 

@@ -31,6 +31,7 @@ prometheus = ["metrics", "dep:opentelemetry-prometheus", "dep:prometheus"]
 tokio = ["dep:tokio"]
 test = ["opentelemetry_sdk/testing"]
 tower = ["traces", "metrics", "dep:tower", "dep:http", "dep:axum"]
+relay = ["tower", "tokio", "tokio/time", "dep:opentelemetry-proto", "dep:prost", "dep:http-body", "dep:http-body-util", "dep:bytes", "dep:flate2", "dep:reqwest", "dep:async-trait", "dep:data-encoding"]
 
 [dependencies]
 thiserror.workspace = true
@@ -60,6 +61,12 @@ opentelemetry-stdout = { workspace = true, optional = true }
 tower = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
+opentelemetry-proto = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
+http-body = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
@@ -85,3 +92,7 @@ harness = false
 [[example]]
 name = "axum_telemetry"
 required-features = ["tower"]
+
+[[example]]
+name = "relay_axum"
+required-features = ["relay"]

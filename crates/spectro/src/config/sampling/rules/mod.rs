@@ -4,7 +4,7 @@
 //! specification defines only the built-in samplers
 //! ([`Sampling`]); nothing in it drops `/healthz`, keeps errors, or
 //! samples by route. This module adds that as an opt-in layer on top of
-//! them, for services — like Family Hub — whose health and metrics
+//! them, for services whose health and metrics
 //! endpoints would otherwise drown the trace backend in noise.
 //!
 //! # Composition
@@ -82,39 +82,31 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(feature = "traces")]
-use opentelemetry::trace::{Link, SpanKind, TraceId, TraceState};
+use opentelemetry::Context;
 #[cfg(feature = "traces")]
-use opentelemetry::{Context, KeyValue, Value};
+use opentelemetry::trace::{Link, SpanKind, TraceId, TraceState};
+use opentelemetry::{KeyValue, Value};
 #[cfg(feature = "traces")]
 use opentelemetry_sdk::trace::{SamplingDecision, SamplingResult, ShouldSample};
 
 use crate::error::{Error, Result};
 
-#[cfg(feature = "traces")]
 /// Attribute carrying the HTTP route pattern (`http.route`).
 const ROUTE_ATTRIBUTE: &str = "http.route";
-#[cfg(feature = "traces")]
 /// Attribute carrying the HTTP response status code.
 const STATUS_ATTRIBUTE: &str = "http.response.status_code";
-#[cfg(feature = "traces")]
 /// Legacy status code attribute, accepted where the newer name is absent.
 const LEGACY_STATUS_ATTRIBUTE: &str = "http.status_code";
-#[cfg(feature = "traces")]
 /// Attribute carrying a span's elapsed time in milliseconds.
 const DURATION_ATTRIBUTE: &str = "duration_ms";
-#[cfg(feature = "traces")]
 /// Error signal: an error type was recorded on the span.
 const ERROR_TYPE_ATTRIBUTE: &str = "error.type";
-#[cfg(feature = "traces")]
 /// Error signal: a boolean error flag on the span.
 const ERROR_ATTRIBUTE: &str = "error";
-#[cfg(feature = "traces")]
 /// Error signal: an exception type was recorded on the span.
 const EXCEPTION_TYPE_ATTRIBUTE: &str = "exception.type";
-#[cfg(feature = "traces")]
 /// Error signal: an exception message was recorded on the span.
 const EXCEPTION_MESSAGE_ATTRIBUTE: &str = "exception.message";
-#[cfg(feature = "traces")]
 /// HTTP status codes at or above this value count as errors.
 const SERVER_ERROR_STATUS: u16 = 500;
 /// Lowest valid HTTP status code.
@@ -173,7 +165,6 @@ pub enum Rule {
 }
 
 /// What one matching rule decides.
-#[cfg(feature = "traces")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     /// Drop the span, whatever the inner sampler says.
@@ -293,7 +284,6 @@ impl Rule {
 
     /// The outcome when this rule matches the span, or `None` when it
     /// does not match.
-    #[cfg(feature = "traces")]
     fn outcome(&self, name: &str, attributes: &[KeyValue]) -> Option<Outcome> {
         match self {
             Self::DropRoute(route) => {
@@ -309,6 +299,18 @@ impl Rule {
             Self::KeepSlow { threshold } => span_duration(attributes)
                 .is_some_and(|duration| duration >= *threshold)
                 .then_some(Outcome::Defer),
+        }
+    }
+
+    /// The name of this rule when it drops a span (for example
+    /// `"drop_route /healthz"`), or `None` when it is not a drop rule.
+    /// The relay reports the name in its `partial_success` response.
+    #[cfg(feature = "relay")]
+    fn drop_description(&self) -> Option<String> {
+        match self {
+            Self::DropRoute(route) => Some(format!("drop_route {route}")),
+            Self::DropStatusRange { min, max } => Some(format!("drop_status_range {min}..={max}")),
+            _ => None,
         }
     }
 }
@@ -375,6 +377,23 @@ impl SamplingRules {
             rule.validate()?;
         }
         Ok(())
+    }
+
+    /// The rule that drops a span with this name and attributes (for
+    /// example `"drop_route /healthz"`), or `None` when the span is
+    /// kept: the first matching rule decides, so a force-keep or a
+    /// deferring keep before a drop rule shields the span from it.
+    #[cfg(feature = "relay")]
+    #[must_use]
+    pub(crate) fn dropped_rule(&self, name: &str, attributes: &[KeyValue]) -> Option<String> {
+        for rule in &self.rules {
+            match rule.outcome(name, attributes) {
+                Some(Outcome::Drop) => return rule.drop_description(),
+                Some(Outcome::ForceKeep | Outcome::Defer) => return None,
+                None => {}
+            }
+        }
+        None
     }
 
     /// Wrap an inner sampler with these rules. With no rules the inner
@@ -451,7 +470,6 @@ impl ShouldSample for RuleSampler {
     }
 }
 
-#[cfg(feature = "traces")]
 /// The `http.route` attribute, if the span carries a string one.
 fn route_attribute(attributes: &[KeyValue]) -> Option<&str> {
     attributes.iter().find(|attr| attr.key.as_str() == ROUTE_ATTRIBUTE).and_then(|attr| match &attr
@@ -462,7 +480,6 @@ fn route_attribute(attributes: &[KeyValue]) -> Option<&str> {
     })
 }
 
-#[cfg(feature = "traces")]
 /// Whether the span is for the given route: the `http.route` attribute,
 /// or a span named the route or `{method} {route}`.
 fn route_matches(name: &str, attributes: &[KeyValue], route: &str) -> bool {
@@ -471,7 +488,6 @@ fn route_matches(name: &str, attributes: &[KeyValue], route: &str) -> bool {
         || name.strip_suffix(route).is_some_and(|prefix| prefix.ends_with(' '))
 }
 
-#[cfg(feature = "traces")]
 /// The HTTP status code, if the span carries an integer one under the
 /// current or the legacy attribute name.
 fn status_code(attributes: &[KeyValue]) -> Option<u16> {
@@ -486,13 +502,11 @@ fn status_code(attributes: &[KeyValue]) -> Option<u16> {
         })
 }
 
-#[cfg(feature = "traces")]
 /// Whether the span's status code falls in the inclusive range.
 fn status_matches(attributes: &[KeyValue], min: u16, max: u16) -> bool {
     status_code(attributes).is_some_and(|code| code >= min && code <= max)
 }
 
-#[cfg(feature = "traces")]
 /// Whether the span carries an error signal: an error or exception
 /// attribute, an `error` flag set to `true`, or a 5xx status code.
 fn has_error(attributes: &[KeyValue]) -> bool {
@@ -503,7 +517,6 @@ fn has_error(attributes: &[KeyValue]) -> bool {
     }) || status_code(attributes).is_some_and(|code| code >= SERVER_ERROR_STATUS)
 }
 
-#[cfg(feature = "traces")]
 /// The span's `duration_ms` attribute as a duration, if present and
 /// non-negative.
 fn span_duration(attributes: &[KeyValue]) -> Option<Duration> {
