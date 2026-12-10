@@ -46,6 +46,7 @@
 //! point, so snapshot tests must ignore or normalise timestamps.
 
 use std::fmt;
+use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::sync::Arc;
 #[cfg(feature = "traces")]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -114,7 +115,7 @@ pub struct TestTelemetryBuilder {
         not(any(feature = "traces", feature = "logs", feature = "metrics")),
         allow(dead_code)
     )]
-    redactor: Option<Arc<dyn Redactor>>,
+    redactor: Option<Arc<dyn Redactor + UnwindSafe + RefUnwindSafe>>,
     #[cfg_attr(
         not(any(feature = "traces", feature = "logs", feature = "metrics")),
         allow(dead_code)
@@ -166,7 +167,7 @@ impl TestTelemetryBuilder {
     /// Use this redactor for the harness's span, log, and metric
     /// pipelines, instead of the default built-in one. Defaults to
     /// the built-in redactor in standard mode (see `redaction_mode`).
-    pub fn redactor(mut self, redactor: Arc<dyn Redactor>) -> Self {
+    pub fn redactor(mut self, redactor: Arc<dyn Redactor + UnwindSafe + RefUnwindSafe>) -> Self {
         self.redactor = Some(redactor);
         self
     }
@@ -571,5 +572,23 @@ impl TestTelemetry {
             .flat_map(ResourceMetrics::scope_metrics)
             .flat_map(ScopeMetrics::metrics)
             .any(|metric| metric.name() == name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{RefUnwindSafe, UnwindSafe};
+
+    use super::*;
+
+    fn assert_unwind_safe<T: UnwindSafe + RefUnwindSafe>() {}
+
+    /// Regression test: `TestTelemetryBuilder` must stay `UnwindSafe`
+    /// and `RefUnwindSafe`. v1.1 (S3) added the `Arc<dyn Redactor>`
+    /// field, which silently dropped both auto traits until
+    /// semver-checks caught it against 0.1.0.
+    #[test]
+    fn test_telemetry_builder_is_unwind_safe() {
+        assert_unwind_safe::<TestTelemetryBuilder>();
     }
 }
