@@ -13,9 +13,9 @@ and everything that changed under you.
 
 ## At a glance
 
-| | otel-rs 0.1.x | spectro 0.2.0 |
+| | otel-rs 0.1.x | spectro 0.3.0 |
 |---|---|---|
-| Crate | `otel-rs = "0.1"` | `spectro = "0.2"` |
+| Crate | `otel-rs = "0.1"` | `spectro = "0.3"` |
 | OTel SDK underneath | 0.32 | 0.33.1, pinned exactly |
 | MSRV | Rust 1.93 | Rust 1.85 |
 | Default transport | gRPC (`grpc` feature, on by default) | OTLP/HTTP+protobuf (`otlp-http`, on by default) |
@@ -35,7 +35,7 @@ otel-rs = "0.1"
 
 # After
 [dependencies]
-spectro = "0.2"
+spectro = "0.3"
 ```
 
 Feature flags are renamed, and the defaults are flipped:
@@ -53,10 +53,10 @@ Feature flags are renamed, and the defaults are flipped:
 otel-rs = { version = "0.1", default-features = false, features = ["tracing", "logs", "metrics", "http"] }
 
 # After: HTTP is already the default, so this is just the plain dependency
-spectro = "0.2"
+spectro = "0.3"
 
 # After: gRPC, if you still want it (needs a Tokio runtime at init time)
-spectro = { version = "0.2", features = ["otlp-grpc"] }
+spectro = { version = "0.3", features = ["otlp-grpc"] }
 ```
 
 New opt-in features with no otel-rs equivalent: `otlp-json`
