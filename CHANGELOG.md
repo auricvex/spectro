@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
 ### Changed
 
 - **Behaviour change:** sampling keep rules (`Rule::KeepStatusRange`,
@@ -248,7 +250,8 @@ Behaviour changes relative to otel-rs that existing users will notice:
   OTLP/JSON-lines export (v1.1); no framework middleware yet (axum/tower,
   v1.1); no native Jaeger/Zipkin exporters (both accept OTLP).
 
-[Unreleased]: https://github.com/auricvex/spectro/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/auricvex/spectro/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/auricvex/spectro/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/auricvex/spectro/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/auricvex/spectro/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/auricvex/spectro/releases/tag/v0.1.0

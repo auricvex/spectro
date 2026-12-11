@@ -6,7 +6,7 @@
 //! can reach. It never re-implements the SDK — it adds init, config,
 //! bridges, and guardrails around it.
 //!
-//! This is version 0.3.0, the third public release. It needs Rust 1.85
+//! This is version 0.4.0, the fourth public release. It needs Rust 1.85
 //! or newer (the edition-2024 minimum) and pins the whole OpenTelemetry
 //! family exactly, so an upstream pre-1.0 change can never leak into
 //! your build.
