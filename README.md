@@ -1,6 +1,6 @@
 # spectro
 
-[![Check](https://github.com/auricvex/spectro/actions/workflows/check.yml/badge.svg)](https://github.com/auricvex/spectro/actions/workflows/check.yml)
+[![CI](https://github.com/auricvex/spectro/actions/workflows/ci.yml/badge.svg)](https://github.com/auricvex/spectro/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/spectro.svg)](https://crates.io/crates/spectro)
 [![Docs.rs](https://docs.rs/spectro/badge.svg)](https://docs.rs/spectro)
 
@@ -492,9 +492,11 @@ flags live in `crates/spectro/Cargo.toml` (`[features]`).
 
 ## CI
 
-One workflow per stage in `.github/workflows/`: Check (format, clippy,
-check, licenses, plus an MSRV job on Rust 1.85), Test, Docs, Audit, and
-Release. Conformance runs the pinned Collector stack on pull requests
+Consolidated workflows in `.github/workflows/`, kept few and cached so
+they stay fast and cheap on Actions minutes: CI (Lint = nightly fmt,
+clippy, docs, licenses; Test; MSRV on Rust 1.85), Audit (weekly
+cargo-audit), and Release (manual dispatch, or automatically on `v*`
+tags). Conformance runs the pinned Collector stack on pull requests
 and on manual dispatch. Dependabot updates cargo and GitHub Actions
 dependencies weekly.
 
@@ -504,8 +506,9 @@ Releases go through `.github/workflows/release.yml`: manual dispatch with
 a version, or a push of a `v*` tag. It verifies the version matches the
 workspace version, runs tests and clippy, runs `cargo package`, publishes
 each publishable member to crates.io in dependency order, and creates the
-GitHub Release. It needs a `CARGO_REGISTRY_TOKEN` secret
-(a crates.io API token), added when publishing becomes real (MS6). See
+GitHub Release, using that version's `CHANGELOG.md` section as the
+release notes. It needs a `CARGO_REGISTRY_TOKEN` secret
+(a crates.io API token), which is already set. See
 `AGENTS.md` §11 for the version-bump procedure: workspace version,
 `CHANGELOG.md`, and tag, in one commit.
 

@@ -1,0 +1,102 @@
+name: CI
+
+# One consolidated workflow instead of one file per stage: GitHub bills
+# per job rounded up to the minute, so many tiny jobs (fmt, licenses,
+# docs...) cost far more quota than the compute they use. Three jobs
+# cover everything: Lint (fmt + clippy + docs + licenses, sharing one
+# runner, target dir, and cache), Test (which already proves the
+# build), and MSRV.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "*.md"
+      - "**/*.md"
+      - "LICENSE*"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "*.md"
+      - "**/*.md"
+      - "LICENSE*"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Incremental compilation only helps repeated local builds; in CI it
+  # bloats the cache. Reduced debuginfo speeds up linking.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # Formatting policy is nightly rustfmt (see justfile / AGENTS.md);
+      # a minimal nightly with only rustfmt is enough.
+      - name: Install nightly rustfmt
+        run: rustup toolchain install nightly --profile minimal --component rustfmt --no-self-update
+      - name: Check formatting
+        run: cargo +nightly fmt -- --check
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          # Only main writes the shared cache; PRs restore it read-only
+          # so they cannot evict it from the 10 GB cache quota.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked
+      - name: Build documentation
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
+      - uses: taiki-e/install-action@cargo-deny
+      - name: Check dependency licenses
+        run: cargo deny check licenses
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
+      - name: Run tests
+        run: cargo test --workspace --all-features --locked
+
+  msrv:
+    name: MSRV (1.85)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.85
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: false
+      - name: Check workspace on MSRV
+        run: cargo check --workspace --all-targets --all-features --locked

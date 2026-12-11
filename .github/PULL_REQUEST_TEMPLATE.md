@@ -30,5 +30,5 @@ Closes #
 - [ ] Library shape holds (`lib.rs` is a facade, one module per feature, typed errors)
 - [ ] No `unwrap()` / `expect()` / `panic!` / `println!` in production code
 - [ ] Documentation updated (if applicable); doc examples run, never `ignore`
-- [ ] `CHANGELOG.md` updated (if applicable)
+- [ ] `CHANGELOG.md` entry added under `Unreleased` (user-facing changes)
 - [ ] Semver considered: breaking changes noted, `just semver-checks` run where a published baseline exists

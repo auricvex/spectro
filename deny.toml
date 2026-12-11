@@ -5,7 +5,7 @@
 # any GPL/AGPL/LGPL-only license) fails the check.
 #
 # Run locally: `just licenses` (installs via `just setup deny`).
-# CI: the Licenses job in .github/workflows/check.yml.
+# CI: the Lint job in .github/workflows/ci.yml.
 #
 # How expressions are evaluated: an OR expression passes if any option is
 # allowed (e.g. thiserror is "MIT OR Apache-2.0"); an AND expression

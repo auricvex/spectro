@@ -48,8 +48,13 @@ for cargo-mutants, `just setup semver-checks` for cargo-semver-checks.
   plus integration tests through the public API where applicable.
 - **Features stay minimal** — a new feature is a new module plus an
   optional dependency, documented in the crate docs (see `AGENTS.md` §10).
-- **Semver and changelog** — note breaking changes, deprecate before
-  removing, and add a `CHANGELOG.md` entry (see `AGENTS.md` §11).
+- **Semver** — note breaking changes and deprecate before removing
+  (see `AGENTS.md` §11).
+- **Changelog** — every user-facing change adds an entry under
+  `Unreleased` in `CHANGELOG.md` (Keep a Changelog categories:
+  Added, Changed, Deprecated, Removed, Fixed, Security), written for
+  users, not as a commit log. Purely internal changes (CI, refactors
+  with no behavior change) don't need an entry.
 - **Do not split a crate without a trigger** — see `AGENTS.md` §9.
 
 ## Benchmarks and conformance
@@ -69,6 +74,7 @@ for cargo-mutants, `just setup semver-checks` for cargo-semver-checks.
 - `just semver-checks` must pass if you changed the public API and a
   published baseline exists.
 - Fill in the PR template checklist; note breaking changes.
+- `CHANGELOG.md` `Unreleased` updated for user-facing changes.
 - Keep diffs small and reviewable; one concern per PR where possible.
 
 ## Reporting security issues

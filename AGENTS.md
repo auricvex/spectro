@@ -115,7 +115,7 @@ and doc comments are exempt because good documentation is never punished.
     the edition-2024 minimum — deliberately lower than current stable, so
     the library stays usable on older toolchains). Never use APIs newer
     than the MSRV; clippy already suppresses such suggestions. CI checks
-    the MSRV explicitly (the `msrv` job in `.github/workflows/check.yml`).
+    the MSRV explicitly (the `MSRV (1.85)` job in `.github/workflows/ci.yml`).
   - Per-crate `[lints] workspace = true` — every member must inherit; never
     redefine lint levels locally.
 - **Never weaken policy wholesale.** No new crate-level `#![allow(...)]`
@@ -362,9 +362,12 @@ a second version to release, and a second place for users to look.
 - **Deprecate before removing.** Mark the old API `#[deprecated]` with a
   note pointing at the replacement, ship it in a release, and remove it
   only in the next breaking release.
-- **Every change lands in `CHANGELOG.md`** under `Unreleased` (Keep a
-  Changelog format): added / changed / deprecated / removed / fixed /
-  security. A PR without a changelog entry needs a reason in the PR
+- **Every user-facing change lands in `CHANGELOG.md`** under
+  `Unreleased`, in the same commit as the change (Keep a Changelog
+  format): added / changed / deprecated / removed / fixed / security,
+  written for users, not as a commit log. Purely internal changes (CI,
+  refactors with no behavior change) don't need an entry; a PR without
+  a changelog entry for a user-facing change needs a reason in the PR
   description.
 - **Publishing is per member, in dependency order** (§9 step 6). Locally,
   verify with `just publish` — a dry run only, it never publishes for
@@ -372,12 +375,16 @@ a second version to release, and a second place for users to look.
   (`.github/workflows/release.yml`): it verifies the version matches the
   workspace version, runs tests and clippy, runs `cargo package`, then
   `cargo publish -p <crate>` with the `CARGO_REGISTRY_TOKEN` secret, and
-  creates the GitHub Release. Never publish by hand from a laptop if the
+  creates the GitHub Release with that version's `CHANGELOG.md` section
+  as the release notes. Never publish by hand from a laptop if the
   workflow can do it — the workflow is the auditable path.
 - **Version bumps are one commit:** workspace version, `CHANGELOG.md`
-  (move `Unreleased` into the new version section), and a `v<version>`
-  tag. The Release workflow also accepts a manual dispatch with an
-  explicit version.
+  (rename `Unreleased` to the released version, e.g.
+  `## [0.2.0] - 2026-12-11`, then start a fresh empty `Unreleased`
+  section above it), and a `v<version>` tag. The Release workflow
+  copies that version's section into the GitHub Release notes (warning
+  and falling back to generated notes only if the section is missing),
+  and also accepts a manual dispatch with an explicit version.
 
 ---
 
@@ -398,7 +405,8 @@ Before you report a task complete, all of the following are true:
       code, no commented-out code.
 - [ ] New types follow §7 naming; no `I`-prefixed, `...Impl`, or
       `...Trait` names.
-- [ ] Features (§10), semver (§11), and changelog updated where applicable;
+- [ ] Features (§10) and semver (§11) considered; user-facing changes
+      have a `CHANGELOG.md` entry under `Unreleased` in the same commit;
       breaking changes checked with `just semver-checks` where a published
       baseline exists.
 - [ ] No crate was split without a §9 trigger; a split followed all six
