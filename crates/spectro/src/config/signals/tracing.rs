@@ -85,8 +85,8 @@ impl TracingConfigBuilder {
     ///
     /// Experimental and clearly non-spec (v1.1, S4): see
     /// [`SamplingRules`] for the composition semantics — drop rules win
-    /// over the inner sampler, the error rule keeps 100% of error
-    /// spans, and other keep rules defer to the inner sampler. Rules
+    /// over the inner sampler, and keep rules keep 100% of matching
+    /// spans whatever it says. Rules
     /// are validated when built ([`SamplingRules::new`]) and again at
     /// init, so an invalid rule fails with a typed error, never a panic.
     ///

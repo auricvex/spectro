@@ -25,9 +25,8 @@ use crate::error::{Error, Result};
 /// takes precedence over the [`Sampling`] strategy. Rule-based sampling
 /// (see
 /// [`TracingConfigBuilder::sampling_rules`](crate::config::TracingConfigBuilder::sampling_rules))
-/// wraps whichever sampler wins here: drop rules win over it, the error
-/// rule keeps error spans whatever it says, and other keep rules defer
-/// to it.
+/// wraps whichever sampler wins here: drop rules win over it, and keep
+/// rules keep matching spans whatever it says.
 ///
 /// # Errors
 ///

@@ -205,6 +205,43 @@ async fn bad_token_is_401_and_upstream_receives_nothing() {
 }
 
 #[tokio::test]
+async fn missing_dpop_proof_is_401_and_upstream_receives_nothing() {
+    let upstream = UpstreamState::default();
+    let (upstream_url, upstream_handle) = serve_upstream(upstream.clone()).await;
+    let relay = relay_with_authenticator(&upstream_url, Arc::new(DpopRequiringAuth), None);
+    let (relay_url, relay_handle) = serve_relay(relay).await;
+    let body = trace_batch(vec![span("GET /items", vec![])]);
+    let client = reqwest::Client::new();
+    // A valid token with no DPoP proof header: 401, upstream
+    // receives nothing.
+    let response = client
+        .post(format!("{relay_url}/v1/traces"))
+        .header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .header("content-type", "application/x-protobuf")
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(upstream.hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    // The same token with a DPoP proof header: 200, upstream
+    // receives the batch.
+    let response = client
+        .post(format!("{relay_url}/v1/traces"))
+        .header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .header("dpop", "test-proof")
+        .header("content-type", "application/x-protobuf")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(upstream.hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    upstream_handle.abort();
+    relay_handle.abort();
+}
+
+#[tokio::test]
 async fn revoked_token_is_403_and_unavailable_auth_is_503() {
     let upstream = UpstreamState::default();
     let (upstream_url, upstream_handle) = serve_upstream(upstream.clone()).await;

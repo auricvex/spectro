@@ -10,7 +10,11 @@
 //! # Safety defaults
 //!
 //! Authentication is mandatory: [`RelayService::builder`] fails without
-//! an authenticator, and there is no anonymous mode. Limits are on by
+//! an authenticator, and there is no anonymous mode. When the host's
+//! tokens are `DPoP`-bound, the authenticator must also require and
+//! validate the `DPoP` proof header — a bearer token alone does not
+//! prove the caller holds the device key (see [`Authenticator`] for the
+//! contract). Limits are on by
 //! default ([`Limits::default()`]: 1 MiB max body, 2,000 spans/logs per
 //! request, 60 requests/minute sustained with a 120-request burst,
 //! 10 MiB per device per rolling 24 h) and can be tuned, not turned off.

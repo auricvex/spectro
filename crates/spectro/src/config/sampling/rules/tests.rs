@@ -6,9 +6,18 @@ use super::*;
 /// Ask a sampler for its decision on a root span with the given
 /// name and attributes.
 fn decide(sampler: &dyn ShouldSample, name: &str, attributes: &[KeyValue]) -> SamplingDecision {
-    sampler
-        .should_sample(None, TraceId::from(0x1234_u128), name, &SpanKind::Server, attributes, &[])
-        .decision
+    decide_with_id(sampler, TraceId::from(0x1234_u128), name, attributes)
+}
+
+/// Ask a sampler for its decision on a root span with the given trace
+/// id, name, and attributes.
+fn decide_with_id(
+    sampler: &dyn ShouldSample,
+    trace_id: TraceId,
+    name: &str,
+    attributes: &[KeyValue],
+) -> SamplingDecision {
+    sampler.should_sample(None, trace_id, name, &SpanKind::Server, attributes, &[]).decision
 }
 
 /// Ask a sampler with a remote parent that was sampled (or not).
@@ -139,9 +148,10 @@ fn healthy_traffic_follows_the_inner_sampler_ratio() {
 }
 
 #[test]
-fn slow_spans_are_exempt_from_drop_rules_but_follow_the_inner_sampler() {
+fn slow_spans_are_kept_even_when_the_inner_sampler_drops() {
     // A slow span on a dropped route is exempt from the drop when
-    // the keep rule comes first, and follows the inner sampler.
+    // the keep rule comes first, and is kept whatever the inner
+    // sampler says.
     let sampler = ruled(
         vec![
             Rule::keep_slow(Duration::from_millis(100)).unwrap(),
@@ -167,9 +177,8 @@ fn slow_spans_are_exempt_from_drop_rules_but_follow_the_inner_sampler() {
         decide(&sampler, "HTTP request", &http_attrs("/healthz", 200)),
         SamplingDecision::Drop
     );
-    // Deferral is real: with an inner sampler that drops, a slow
-    // span is dropped too — the slow rule shields from drop rules,
-    // it does not force a keep.
+    // Force-keep is real: with an inner sampler that drops
+    // everything, a slow span is still kept.
     let sampler = ruled(
         vec![
             Rule::keep_slow(Duration::from_millis(100)).unwrap(),
@@ -177,7 +186,7 @@ fn slow_spans_are_exempt_from_drop_rules_but_follow_the_inner_sampler() {
         ],
         Box::new(Sampler::AlwaysOff),
     );
-    assert_eq!(decide(&sampler, "HTTP request", &slow), SamplingDecision::Drop);
+    assert_eq!(decide(&sampler, "HTTP request", &slow), SamplingDecision::RecordAndSample);
     // First match wins: a drop rule before the slow rule drops slow
     // spans on that route too.
     let sampler = ruled(
@@ -188,6 +197,80 @@ fn slow_spans_are_exempt_from_drop_rules_but_follow_the_inner_sampler() {
         Box::new(Sampler::AlwaysOn),
     );
     assert_eq!(decide(&sampler, "HTTP request", &slow), SamplingDecision::Drop);
+}
+
+#[test]
+fn slow_span_under_a_one_percent_ratio_is_kept() {
+    let sampler = ruled(
+        vec![Rule::keep_slow(Duration::from_millis(100)).unwrap()],
+        Box::new(Sampler::TraceIdRatioBased(0.01)),
+    );
+    let slow = vec![
+        KeyValue::new("http.route", "/api/users".to_string()),
+        KeyValue::new("http.response.status_code", 200_i64),
+        KeyValue::new("duration_ms", 250_i64),
+    ];
+    // A trace id at the top of the range is dropped by a 1% ratio
+    // sampler on its own; the matching slow rule keeps it anyway.
+    assert_eq!(
+        decide_with_id(&sampler, TraceId::from(u128::MAX), "HTTP request", &slow),
+        SamplingDecision::RecordAndSample
+    );
+    let bare = Sampler::TraceIdRatioBased(0.01);
+    assert_eq!(
+        decide_with_id(&bare, TraceId::from(u128::MAX), "HTTP request", &slow),
+        SamplingDecision::Drop
+    );
+}
+
+#[test]
+fn status_range_keep_forces_keep_even_when_the_inner_sampler_drops() {
+    let sampler =
+        ruled(vec![Rule::keep_status_range(200, 299).unwrap()], Box::new(Sampler::AlwaysOff));
+    assert_eq!(
+        decide(&sampler, "HTTP request", &http_attrs("/api/users", 200)),
+        SamplingDecision::RecordAndSample
+    );
+    // A status outside the range does not match and follows the
+    // inner sampler: dropped.
+    assert_eq!(
+        decide(&sampler, "HTTP request", &http_attrs("/api/users", 404)),
+        SamplingDecision::Drop
+    );
+    // The same keep holds under a 1% ratio for a trace id the ratio
+    // sampler drops on its own.
+    let sampler = ruled(
+        vec![Rule::keep_status_range(200, 299).unwrap()],
+        Box::new(Sampler::TraceIdRatioBased(0.01)),
+    );
+    assert_eq!(
+        decide_with_id(
+            &sampler,
+            TraceId::from(u128::MAX),
+            "HTTP request",
+            &http_attrs("/api/users", 200)
+        ),
+        SamplingDecision::RecordAndSample
+    );
+    // Ordering still holds: a keep rule before a drop rule exempts
+    // matching spans from the drop.
+    let sampler = ruled(
+        vec![Rule::keep_status_range(200, 299).unwrap(), Rule::drop_route("/api/users").unwrap()],
+        Box::new(Sampler::AlwaysOff),
+    );
+    assert_eq!(
+        decide(&sampler, "HTTP request", &http_attrs("/api/users", 200)),
+        SamplingDecision::RecordAndSample
+    );
+    // And a drop rule before the keep rule still drops.
+    let sampler = ruled(
+        vec![Rule::drop_route("/api/users").unwrap(), Rule::keep_status_range(200, 299).unwrap()],
+        Box::new(Sampler::AlwaysOn),
+    );
+    assert_eq!(
+        decide(&sampler, "HTTP request", &http_attrs("/api/users", 200)),
+        SamplingDecision::Drop
+    );
 }
 
 #[test]

@@ -232,9 +232,9 @@ root so no direct SDK dependency is needed. Rule-based sampling
 (experimental, non-spec, v1.1 S4) wraps the sampler with
 `TracingConfigBuilder::sampling_rules(SamplingRules)`: drop rules
 (`Rule::drop_route("/healthz")`, `Rule::drop_status_range`) win over the
-inner sampler, `Rule::keep_errors()` keeps 100% of error spans, and
-`Rule::keep_slow` / `Rule::keep_status_range` exempt matching spans
-from later drop rules while deferring to the inner sampler.
+inner sampler, and every keep rule (`Rule::keep_errors()`,
+`Rule::keep_slow`, `Rule::keep_status_range`) keeps 100% of matching
+spans whatever the inner sampler says.
 
 ### Propagation
 

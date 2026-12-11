@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Behaviour change:** sampling keep rules (`Rule::KeepStatusRange`,
+  `Rule::KeepSlow`) now force-keep matching spans whatever the inner
+  sampler says, like `Rule::KeepErrors` already did. In 0.2.0 they only
+  shielded matching spans from later drop rules and deferred to the
+  inner sampler, so a slow span under a low ratio was usually still
+  dropped despite the keep rule. (#41)
+- OTLP relay: for DPoP-bound tokens the host's `Authenticator` must
+  require and validate the `DPoP` proof header — a bearer token alone
+  is not proof the caller holds the device key. The relay itself does
+  no DPoP validation; `RelayRequest` already carries the full headers,
+  so the host reads the proof from `request.headers()`. A missing or
+  invalid proof is `AuthError::Unauthorized` (401). (#42)
+
 ## [0.3.0] - 2026-12-11
 
 ### Added

@@ -74,6 +74,31 @@ impl Authenticator for TestAuth {
     }
 }
 
+/// The test authenticator for `DPoP`-bound tokens: the fixed test token
+/// is accepted only when a `DPoP` proof header is present. This checks
+/// presence only — a real host validates the proof with its `DPoP`
+/// validator (see `spectro::relay::auth`).
+#[derive(Debug)]
+pub(crate) struct DpopRequiringAuth;
+
+#[async_trait]
+impl Authenticator for DpopRequiringAuth {
+    async fn authenticate(&self, request: &RelayRequest<'_>) -> Result<Identity, AuthError> {
+        let token = request
+            .headers()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "));
+        let has_proof = request.headers().contains_key("dpop");
+        match (token, has_proof) {
+            (Some(TEST_TOKEN), true) => Ok(Identity::new("device-1")
+                .with_scope("telemetry:traces")
+                .with_scope("telemetry:logs")),
+            _ => Err(AuthError::Unauthorized),
+        }
+    }
+}
+
 /// What the fake upstream collector recorded.
 #[derive(Clone, Default)]
 pub(crate) struct UpstreamState {
@@ -177,7 +202,17 @@ pub(crate) fn fast_policy() -> RetryPolicy {
 /// Build a relay pointed at `upstream_url`, with the test
 /// authenticator, fast retries, and the given limits (or defaults).
 pub(crate) fn relay_for(upstream_url: &str, limits: Option<Limits>) -> RelayService {
-    let mut builder = RelayService::builder().authenticator(Arc::new(TestAuth)).upstream(
+    relay_with_authenticator(upstream_url, Arc::new(TestAuth), limits)
+}
+
+/// Build a relay pointed at `upstream_url` with the given
+/// authenticator, fast retries, and the given limits (or defaults).
+pub(crate) fn relay_with_authenticator(
+    upstream_url: &str,
+    authenticator: Arc<dyn Authenticator>,
+    limits: Option<Limits>,
+) -> RelayService {
+    let mut builder = RelayService::builder().authenticator(authenticator).upstream(
         Exporter::builder()
             .endpoint(upstream_url)
             .basic_auth(UPSTREAM_USER, UPSTREAM_PASSWORD)

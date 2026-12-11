@@ -6,6 +6,18 @@
 //! and how it is validated, is the authenticator's business. A host
 //! implementation reads `Authorization: Bearer <access token>` and
 //! validates the device token it carries.
+//!
+//! When the host's tokens are `DPoP`-bound (proof-of-possession), the
+//! authenticator must also require and validate the `DPoP` proof header:
+//! a bearer token alone is not proof the caller holds the device key,
+//! so accepting it without the proof would let a stolen token send
+//! telemetry. The relay does not validate `DPoP` itself — it holds no
+//! device keys — the host validates the proof with the server's existing
+//! `DPoP` validator (signature against the registered device key, `htm` /
+//! `htu` matching this request, `jti` replay protection, `iat`
+//! freshness), reading the header from [`RelayRequest::headers`]. A
+//! missing or invalid proof is [`AuthError::Unauthorized`]: the relay
+//! answers 401 and nothing reaches the upstream.
 
 use async_trait::async_trait;
 use opentelemetry::KeyValue;
@@ -22,7 +34,8 @@ pub struct RelayRequest<'a> {
     pub method: &'a http::Method,
     /// `/v1/traces` or `/v1/logs` (any other path is rejected before auth).
     pub path: &'a str,
-    /// Request headers, including `authorization` and `content-type`.
+    /// Request headers, including `authorization`, `dpop`, and
+    /// `content-type`.
     pub headers: &'a http::HeaderMap,
     /// Raw request body, already capped at `Limits::max_body_bytes`.
     pub body: &'a [u8],
@@ -42,8 +55,9 @@ impl<'a> RelayRequest<'a> {
     /// Returns the request headers.
     ///
     /// A host implementation reads the bearer token from here
-    /// (`request.headers()`); the same headers are also available as the
-    /// public `headers` field.
+    /// (`request.headers()`), and the `DPoP` proof header when its tokens
+    /// are `DPoP`-bound (see the module docs); the same headers are also
+    /// available as the public `headers` field.
     pub fn headers(&self) -> &'a http::HeaderMap {
         self.headers
     }
@@ -61,6 +75,10 @@ pub trait Authenticator: Send + Sync + std::fmt::Debug {
     /// [`AuthError::Unauthorized`]; a valid credential that must not
     /// send telemetry — revoked or killed device, missing scope — is
     /// [`AuthError::Forbidden`].
+    ///
+    /// For `DPoP`-bound tokens the implementation must also require and
+    /// validate the `DPoP` proof header (see the module docs); a missing
+    /// or invalid proof is [`AuthError::Unauthorized`].
     ///
     /// # Errors
     ///

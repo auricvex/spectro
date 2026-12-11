@@ -17,13 +17,10 @@
 //!
 //! * a drop rule ([`Rule::DropRoute`], [`Rule::DropStatusRange`]) drops
 //!   the span whatever the inner sampler says;
-//! * [`Rule::KeepErrors`] keeps the span — 100% of error spans,
-//!   whatever the inner sampler says;
-//! * any other keep rule ([`Rule::KeepStatusRange`],
-//!   [`Rule::KeepSlow`]) does **not** drop the span, and defers the
-//!   decision to the inner sampler. It shields the span from later drop
-//!   rules — put a keep rule before a drop rule to exempt matching spans
-//!   from that drop — but it does not override the inner sampler.
+//! * a keep rule ([`Rule::KeepErrors`], [`Rule::KeepStatusRange`],
+//!   [`Rule::KeepSlow`]) keeps the span — 100% of matching spans,
+//!   whatever the inner sampler says. A keep rule before a drop rule
+//!   exempts matching spans from that drop.
 //!
 //! With no rules configured, behaviour is exactly the inner sampler's:
 //! existing samplers are unchanged.
@@ -142,8 +139,8 @@ pub enum Rule {
         /// Highest status code to drop.
         max: u16,
     },
-    /// Keep spans whose HTTP status code falls in the inclusive range:
-    /// do not drop them for this rule, and let the inner sampler decide.
+    /// Keep spans whose HTTP status code falls in the inclusive range,
+    /// whatever the inner sampler says.
     KeepStatusRange {
         /// Lowest status code to keep.
         min: u16,
@@ -153,8 +150,8 @@ pub enum Rule {
     /// Keep every span carrying an error signal, whatever the inner
     /// sampler says.
     KeepErrors,
-    /// Keep spans slower than `threshold`: do not drop them for this
-    /// rule, and let the inner sampler decide.
+    /// Keep spans slower than `threshold`, whatever the inner sampler
+    /// says.
     ///
     /// Reads the `duration_ms` span attribute (see the module docs):
     /// spans without that attribute never match.
@@ -171,8 +168,6 @@ enum Outcome {
     Drop,
     /// Keep the span, whatever the inner sampler says.
     ForceKeep,
-    /// Do not drop the span for this rule; ask the inner sampler.
-    Defer,
 }
 
 impl Rule {
@@ -201,8 +196,7 @@ impl Rule {
     }
 
     /// Keep spans whose HTTP status code falls in the inclusive range
-    /// `min..=max`: do not drop them for this rule, and let the inner
-    /// sampler decide.
+    /// `min..=max`, whatever the inner sampler says.
     ///
     /// # Errors
     ///
@@ -220,8 +214,8 @@ impl Rule {
         Self::KeepErrors
     }
 
-    /// Keep spans slower than `threshold`: do not drop them for this
-    /// rule, and let the inner sampler decide.
+    /// Keep spans slower than `threshold`, whatever the inner sampler
+    /// says.
     ///
     /// # Errors
     ///
@@ -293,12 +287,12 @@ impl Rule {
                 status_matches(attributes, *min, *max).then_some(Outcome::Drop)
             }
             Self::KeepStatusRange { min, max } => {
-                status_matches(attributes, *min, *max).then_some(Outcome::Defer)
+                status_matches(attributes, *min, *max).then_some(Outcome::ForceKeep)
             }
             Self::KeepErrors => has_error(attributes).then_some(Outcome::ForceKeep),
             Self::KeepSlow { threshold } => span_duration(attributes)
                 .is_some_and(|duration| duration >= *threshold)
-                .then_some(Outcome::Defer),
+                .then_some(Outcome::ForceKeep),
         }
     }
 
@@ -381,15 +375,15 @@ impl SamplingRules {
 
     /// The rule that drops a span with this name and attributes (for
     /// example `"drop_route /healthz"`), or `None` when the span is
-    /// kept: the first matching rule decides, so a force-keep or a
-    /// deferring keep before a drop rule shields the span from it.
+    /// kept: the first matching rule decides, so a force-keep before a
+    /// drop rule shields the span from it.
     #[cfg(feature = "relay")]
     #[must_use]
     pub(crate) fn dropped_rule(&self, name: &str, attributes: &[KeyValue]) -> Option<String> {
         for rule in &self.rules {
             match rule.outcome(name, attributes) {
                 Some(Outcome::Drop) => return rule.drop_description(),
-                Some(Outcome::ForceKeep | Outcome::Defer) => return None,
+                Some(Outcome::ForceKeep) => return None,
                 None => {}
             }
         }
@@ -450,18 +444,6 @@ impl ShouldSample for RuleSampler {
                         attributes: Vec::new(),
                         trace_state: TraceState::default(),
                     };
-                }
-                // A deferring keep exempts the span from later drop
-                // rules: the inner sampler decides now.
-                Some(Outcome::Defer) => {
-                    return self.inner.should_sample(
-                        parent_context,
-                        trace_id,
-                        name,
-                        span_kind,
-                        attributes,
-                        links,
-                    );
                 }
                 None => {}
             }
